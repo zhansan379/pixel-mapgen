@@ -21,6 +21,20 @@ const MAXH = 420;
 let W = 176;
 let H = 380;
 
+// 可调参数：由 studio 的按钮改，默认值保持原样
+const DEFAULTS = {
+  seaOffset: -0.07, // 越负陆地越多
+  ridgeScale: 1, // 山脉数量倍率，0 = 无山
+  riverCount: null, // null = 用各模式默认值
+  lakeDepth: 0.035, // 洼地积水阈值，越大湖越少
+  lakeMin: 22, // 小于这个格数的水坑丢掉
+};
+const OPTIONS = { ...DEFAULTS };
+
+function useOptions(next = {}) {
+  Object.assign(OPTIONS, DEFAULTS, next);
+}
+
 // ---------------------------------------------------------------- 随机 / 噪声
 
 function hash2(x, y, seed) {
@@ -186,7 +200,7 @@ function buildTerrain(seed) {
       let edge = Math.max(ex, ey) + (fbm(px * 5.0, py * 5.0, seed + 14, 2) - 0.5) * 0.62;
       const env = 1 - Math.pow(Math.min(1, Math.max(0, edge)), 2.6);
 
-      let h = (base - 0.5) * 1.9 * env - 0.07;
+      let h = (base - 0.5) * 1.9 * env + OPTIONS.seaOffset;
       const inland = Math.min(1, Math.max(0, (env - 0.5) * 2.5));
       mount[y * W + x] = inland; // 先记下内陆度，山脊稍后画
 
@@ -260,7 +274,10 @@ function buildMountains(seed) {
     }
   };
 
-  const mains = W >= 176 ? 3 : 1;
+  const mains =
+    OPTIONS.ridgeScale <= 0
+      ? 0
+      : Math.max(1, Math.round((W >= 176 ? 3 : 1) * OPTIONS.ridgeScale));
   for (let k = 0; k < mains; k += 1) {
     const a = pick(0, null, k * 13);
     const b = a ? pick(W * 0.45, a, k * 13 + 5) : null;
@@ -500,7 +517,7 @@ function computeWater() {
   lake.fill(0);
   for (let i = 0; i < N; i += 1) {
     if (height[i] <= 0) continue;
-    if (filled[i] - height[i] > 0.035) lake[i] = 1;
+    if (filled[i] - height[i] > OPTIONS.lakeDepth) lake[i] = 1;
   }
 
   // 去掉太小的水坑
@@ -524,7 +541,7 @@ function computeWater() {
         }
       }
     }
-    if (comp.length < 22) for (const c of comp) lake[c] = 0;
+    if (comp.length < OPTIONS.lakeMin) for (const c of comp) lake[c] = 0;
   }
 }
 
@@ -1273,7 +1290,7 @@ function runIsland(deck, seed0, islandH) {
   }
 
   const maxV = build(seed);
-  carveRivers(seed, 2, maxV);
+  carveRivers(seed, OPTIONS.riverCount == null ? 2 : OPTIONS.riverCount, maxV);
   scatter(seed, maxV);
 
   const seeds = placeAuto(deck.chapters.length, seed, maxV);
@@ -1291,85 +1308,225 @@ function runIsland(deck, seed0, islandH) {
   return layoutLabels(seeds, tiers, deck.chapters);
 }
 
-function buildWorld(world) {
-  const WW = 356;
-  const pad = 14;
-  const sizes = world.decks.map((d) =>
-    Math.max(140, Math.min(190, 110 + d.chapters.length * 9)),
-  );
+// ---------------------------------------------------------------- 世界图排布
 
-  // 撒岛：最远点插入（蓝噪声），既随机又铺得匀
-  const order = sizes.map((s, i) => i).sort((a, b) => sizes[b] - sizes[a]);
-  let WH = Math.max(
-    340,
-    Math.ceil(sizes.length / 2) * (Math.max(...sizes) + 18) + pad * 2,
-  );
-  let slots = null;
-  for (let tries = 0; tries < 10 && !slots; tries += 1) {
-    const placed = new Array(sizes.length);
-    let ok = true;
-    for (const k of order) {
-      const h = sizes[k];
-      const r = Math.min(150, h) * 0.4;
-      let best = null;
-      let bestScore = -Infinity;
-      for (let t = 0; t < 420; t += 1) {
-        const x = pad + Math.floor(hash2(k, t, 31) * (WW - 150 - pad * 2));
-        const y = pad + Math.floor(hash2(t, k, 57) * Math.max(1, WH - h - pad * 2));
-        const cx = x + 75;
-        const cy = y + h / 2;
-        let gap = Math.min(cx - pad, WW - pad - cx, cy - pad, WH - pad - cy);
-        for (const c of placed) {
-          if (!c) continue;
-          gap = Math.min(gap, Math.hypot(c.cx - cx, c.cy - cy) - (c.r + r) * 0.9);
-        }
-        if (gap > bestScore) {
-          bestScore = gap;
-          best = { x, y, h, r, cx, cy };
+// 世界图里一座岛的占位盒是 160 × h；泊松盘按半径 (h/2) 做间距。
+// fill = 岛屿占位盒总面积 / 画布面积，用来从面积反推画布高度。
+const PACKING = {
+  loose: { k: 0.96, fill: 0.72, salt: 11 },
+  normal: { k: 0.84, fill: 0.9, salt: 29 },
+  tight: { k: 0.72, fill: 1.02, salt: 47 },
+};
+
+const ISLAND_W = 160;
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Bridson 泊松盘：返回互相至少隔开 minDist 的点 */
+function bridsonPoints(w, h, minDist, seed) {
+  const rand = mulberry32(seed);
+  const cell = minDist / Math.SQRT2;
+  const gw = Math.ceil(w / cell);
+  const gh = Math.ceil(h / cell);
+  const grid = new Int32Array(gw * gh).fill(-1);
+  const pts = [];
+  const active = [];
+
+  const add = (x, y) => {
+    const id = pts.length;
+    pts.push({ x, y });
+    grid[Math.floor(y / cell) * gw + Math.floor(x / cell)] = id;
+    active.push(id);
+  };
+  add(rand() * w, rand() * h);
+
+  while (active.length) {
+    const ai = Math.floor(rand() * active.length);
+    const p = pts[active[ai]];
+    let found = false;
+    for (let k = 0; k < 30 && !found; k += 1) {
+      const ang = rand() * Math.PI * 2;
+      const rad = minDist * (1 + rand());
+      const x = p.x + Math.cos(ang) * rad;
+      const y = p.y + Math.sin(ang) * rad;
+      if (x < 0 || y < 0 || x >= w || y >= h) continue;
+      const gx = Math.floor(x / cell);
+      const gy = Math.floor(y / cell);
+      let ok = true;
+      for (let yy = Math.max(0, gy - 2); yy <= Math.min(gh - 1, gy + 2) && ok; yy += 1) {
+        for (let xx = Math.max(0, gx - 2); xx <= Math.min(gw - 1, gx + 2); xx += 1) {
+          const id = grid[yy * gw + xx];
+          if (id < 0) continue;
+          const q = pts[id];
+          if ((q.x - x) ** 2 + (q.y - y) ** 2 < minDist * minDist) {
+            ok = false;
+            break;
+          }
         }
       }
-      if (!best || bestScore < -6) {
-        ok = false;
-        break;
+      if (ok) {
+        add(x, y);
+        found = true;
       }
-      placed[k] = best;
     }
-    if (ok) slots = placed;
-    else WH = Math.round(WH * 1.1) + 30;
+    if (!found) active.splice(ai, 1);
   }
+  return pts;
+}
+
+/**
+ * 世界图撒岛：Bridson 生成一片泊松盘点云，再从点云里挑 n 个「离已选最远」的点。
+ * 点云保证最小间距，最远点挑选保证四角和边缘都用上，不会缩在一条斜线上。
+ */
+function poissonIslands(sizes, WW, pad, pack, layoutSeed) {
+  if (sizes.length === 0) return { slots: [], WH: 260 };
+  const preset = PACKING[pack] ?? PACKING.normal;
+  const halfW = ISLAND_W / 2;
+  const radii = sizes.map((h) => Math.max(halfW, h / 2 + 1));
+  const maxR = Math.max(...radii);
+  const usableW = WW - pad * 2;
+  const footprint = sizes.reduce((sum, h) => sum + ISLAND_W * h, 0);
+
+  let WH = Math.max(260, Math.round(footprint / (usableW * preset.fill)) + pad * 2);
+  const order = sizes.map((_, i) => i).sort((a, b) => sizes[b] - sizes[a]);
+  const candDist = Math.max(24, (preset.k * Math.min(...radii)) / 2);
+  let slots = null;
+
+  for (let level = 0; level < 6 && !slots; level += 1) {
+    for (let rep = 0; rep < 3 && !slots; rep += 1) {
+      const domainW = WW - pad * 2 - ISLAND_W;
+      const domainH = Math.max(10, WH - pad * 2 - maxR * 2);
+      const cloud = bridsonPoints(
+        domainW,
+        domainH,
+        candDist,
+        (layoutSeed * 7919 + level * 104729 + rep * 15485863 + preset.salt) >>> 0,
+      );
+      const points = cloud.map((p) => ({ x: pad + halfW + p.x, y: pad + maxR + p.y }));
+      const used = new Set();
+      const chosen = [];
+      let nodes = 0;
+
+      // 回溯选点：优先挑「离已选点最远」的候选，四角会先被占住；
+      // 某座岛放不下就退回上一层换点，避免贪心选到死路。
+      const place = (depth) => {
+        if (depth === order.length) return true;
+        if ((nodes += 1) > 24000) return false;
+
+        const i = order[depth];
+        const hy = sizes[i] / 2;
+        const scored = [];
+
+        for (let c = 0; c < points.length; c += 1) {
+          if (used.has(c)) continue;
+          const p = points[c];
+          if (p.y - hy < pad || p.y + hy > WH - pad) continue;
+
+          let gap = Infinity;
+          let valid = true;
+          for (const q of chosen) {
+            const need = preset.k * (radii[i] + radii[q.i]);
+            const d = Math.hypot(p.x - q.x, p.y - q.y);
+            if (d < need) {
+              valid = false;
+              break;
+            }
+            gap = Math.min(gap, d - need);
+          }
+          if (!valid) continue;
+
+          const score =
+            depth === 0 ? Math.hypot(p.x - WW / 2, p.y - WH / 2) : gap;
+          scored.push({ c, score });
+        }
+
+        scored.sort((a, b) => b.score - a.score);
+        for (const s of scored.slice(0, 10)) {
+          used.add(s.c);
+          chosen.push({ i, x: points[s.c].x, y: points[s.c].y });
+          if (place(depth + 1)) return true;
+          chosen.pop();
+          used.delete(s.c);
+        }
+        return false;
+      };
+
+      if (place(0)) {
+        slots = new Array(sizes.length);
+        for (const p of chosen) {
+          const h = sizes[p.i];
+          slots[p.i] = {
+            x: Math.round(p.x - halfW),
+            y: Math.round(p.y - h / 2),
+            h,
+            cx: p.x,
+            cy: p.y,
+          };
+        }
+      }
+    }
+    if (!slots) WH = Math.round(WH * 1.06) + 10;
+  }
+
   if (!slots) {
-    // 兜底：退回两列
-    WH = Math.ceil(sizes.length / 2) * 190 + 40;
-    slots = sizes.map((h, k) => ({
-      x: k % 2 ? 180 : 16,
-      y: 16 + Math.floor(k / 2) * 190,
+    // 兜底：两列网格
+    const maxH = Math.max(...sizes);
+    WH = Math.ceil(sizes.length / 2) * (maxH + 12) + pad * 2;
+    slots = sizes.map((h, i) => ({
+      x: i % 2 ? 182 : 14,
+      y: pad + Math.floor(i / 2) * (maxH + 12),
       h,
-      r: 60,
-      cx: (k % 2 ? 180 : 16) + 75,
-      cy: 16 + Math.floor(k / 2) * 190 + h / 2,
+      cx: (i % 2 ? 182 : 14) + halfW,
+      cy: pad + Math.floor(i / 2) * (maxH + 12) + h / 2,
     }));
   }
 
-  // 收紧画布：把散落的岛重新居中，并裁掉上下多余的空白
+  // 收紧画布：水平居中，垂直裁到包裹盒，去掉多余空海
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
   for (const s of slots) {
     minX = Math.min(minX, s.x);
-    maxX = Math.max(maxX, s.x + 150);
+    maxX = Math.max(maxX, s.x + ISLAND_W);
     minY = Math.min(minY, s.y);
     maxY = Math.max(maxY, s.y + s.h);
   }
   const dx = Math.round((WW - (maxX - minX)) / 2) - minX;
   const dy = pad - minY;
   for (const s of slots) {
-    s.x += dx;
-    s.y += dy;
-    s.cx += dx;
-    s.cy += dy;
+    s.x = Math.round(s.x + dx);
+    s.y = Math.round(s.y + dy);
+    s.cx = s.x + halfW;
+    s.cy = s.y + s.h / 2;
   }
-  WH = maxY - minY + pad * 2;
+  WH = Math.round(maxY - minY + pad * 2);
+
+  return { slots, WH };
+}
+
+function buildWorld(world, options = {}) {
+  const WW = 356;
+  const pad = 14;
+  const sizes = world.decks.map((d) =>
+    Math.max(140, Math.min(190, 110 + d.chapters.length * 9)),
+  );
+
+  const { slots, WH } = poissonIslands(
+    sizes,
+    WW,
+    pad,
+    options.pack,
+    options.layoutSeed ?? 0,
+  );
 
   const widx = new Uint8Array(WW * WH).fill(C.DEEP);
   const wfog = new Uint8Array(WW * WH);
@@ -1402,7 +1559,7 @@ function buildWorld(world) {
     }
     deckLabels.push({
       text: deck.name,
-      cx: ox + 75,
+      cx: ox + ISLAND_W / 2,
       cy: oy + h / 2,
       w: deck.name.length * 6 + 1,
     });
@@ -1731,4 +1888,101 @@ function main() {
   console.log(`out -> ${OUT}`);
 }
 
-main();
+// ---------------------------------------------------------------- 供 studio 页面调用
+// 生成过程用模块级缓存数组，同一个进程里串行调用没问题（studio 的请求是同步的）。
+
+function resetBoard() {
+  idx.fill(0);
+  fogged.fill(0);
+  occupied.fill(0);
+  height.fill(0);
+  mount.fill(0);
+  lake.fill(0);
+  lamps.length = 0;
+}
+
+export function generateContinent({
+  seed = 1,
+  theme = 'snes',
+  chapters = 16,
+  route = null,
+  options = {},
+} = {}) {
+  useOptions(options);
+  resetBoard();
+
+  const list = DATA.chapters.slice(0, Math.max(1, Math.min(DATA.chapters.length, chapters)));
+  const n = list.length;
+  H = Math.max(320, Math.min(400, 240 + n * 9));
+  W = 176;
+
+  const maxV = buildTerrain(seed ?? 1);
+  computeWater();
+  buildMountains(seed ?? 1);
+  paintTerrain(seed ?? 1, maxV);
+  carveRivers(seed ?? 1, OPTIONS.riverCount ?? 3, maxV);
+  scatter(seed ?? 1, maxV);
+
+  const seeds =
+    !route || route === 'auto'
+      ? placeAuto(n, seed ?? 1, maxV)
+      : route === 'grid'
+        ? pickSeeds(n, seed ?? 1, maxV)
+        : placeByRoute(route, n, maxV);
+  const tiers = seeds.map((_, i) => list[i]?.tier ?? 0);
+
+  for (let i = 0; i < seeds.length - 1; i += 1) {
+    if (tiers[i] >= 2 && tiers[i + 1] >= 2) drawRoad(seeds[i], seeds[i + 1], seed ?? 1);
+  }
+  seeds.forEach((s, i) => drawBuilding(s, tiers[i]));
+  fogRegions(seeds, tiers, seed ?? 1);
+  seeds.forEach((s, i) => {
+    if ((tiers[i] ?? 0) >= 3) lamps.push({ x: s.x, y: s.y - 4, tier: tiers[i] });
+  });
+
+  const labels = layoutLabels(seeds, tiers, list);
+  const rgba = render(PALETTES[theme] ? theme : 'snes');
+  return {
+    w: W,
+    h: H,
+    rgba: Buffer.from(rgba),
+    labels,
+    lamps: lamps.map((l) => ({ ...l })),
+    seed: seed ?? 1,
+  };
+}
+
+export function generateWorld({
+  seed = 0,
+  theme = 'snes',
+  decks = [],
+  options = {},
+  pack = 'normal',
+} = {}) {
+  useOptions(options);
+  resetBoard();
+
+  // 用世界种子扰动每座岛的种子，换一张就是整片海都重排
+  const shifted = decks.map((d, i) => ({
+    ...d,
+    seed: ((d.seed ?? 1) + seed * 1319 + i * 17) % 100000000,
+  }));
+  const built = buildWorld({ decks: shifted }, { pack, layoutSeed: seed });
+  const rgba = renderWorld(PALETTES[theme] ? theme : 'snes', built);
+  return {
+    w: built.WW,
+    h: built.WH,
+    rgba: Buffer.from(rgba),
+    labels: built.labels,
+    lamps: lamps.map((l) => ({ ...l })),
+    seed,
+  };
+}
+
+export { TIMES, PALETTES };
+
+const invokedDirectly =
+  process.argv[1] &&
+  path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
+if (invokedDirectly) main();
+

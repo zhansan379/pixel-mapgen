@@ -1,0 +1,945 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>地图工作台</title>
+    <style>
+      @font-face {
+        font-family: 'FusionPixel';
+        src: url('./assets/FusionPixel.woff2') format('woff2');
+        font-display: block;
+      }
+      :root {
+        --bg: #0a0c11;
+        --panel: #12151d;
+        --line: #232a37;
+        --line-soft: #1a202b;
+        --text: #e9e5d8;
+        --muted: #8b91a0;
+        --lime: #ddff49;
+        --lime-ink: #14180a;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        margin: 0;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          13px/1.5 'Segoe UI',
+          'PingFang SC',
+          'Microsoft YaHei',
+          sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      button {
+        font: inherit;
+        color: inherit;
+        cursor: pointer;
+      }
+
+      .app {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 304px;
+        height: 100vh;
+      }
+
+      /* ------------------------------------------------ 画布区 */
+      .stage {
+        position: relative;
+        overflow: hidden;
+        background: radial-gradient(1200px 720px at 50% 44%, #151a24 0%, #0b0e14 68%);
+        cursor: grab;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .stage.dragging {
+        cursor: grabbing;
+      }
+      .stage::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background-image: radial-gradient(#1b2130 1px, transparent 1px);
+        background-size: 22px 22px;
+        opacity: 0.45;
+        pointer-events: none;
+      }
+      .viewport {
+        position: absolute;
+        inset: 0;
+        touch-action: none;
+      }
+      .board {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        will-change: transform;
+      }
+      #map {
+        display: block;
+        image-rendering: pixelated;
+        box-shadow:
+          0 30px 90px rgba(0, 0, 0, 0.66),
+          0 0 0 1px #1d2432;
+      }
+      .labels {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+      }
+      .label {
+        position: absolute;
+        white-space: nowrap;
+        font-family: 'FusionPixel', 'PingFang SC', sans-serif;
+        color: #f7efdc;
+        text-shadow:
+          -1px 0 #17140f,
+          1px 0 #17140f,
+          0 -1px #17140f,
+          0 1px #17140f;
+      }
+      .label.deck {
+        padding: 2px 6px;
+        color: #fdf6e3;
+        background: #2b2318;
+        box-shadow: 0 0 0 1px #0f0d0a;
+        text-shadow: none;
+      }
+
+      .stat {
+        position: absolute;
+        left: 20px;
+        bottom: 20px;
+        font: 11px/1 ui-monospace, 'Cascadia Mono', monospace;
+        letter-spacing: 0.1em;
+        color: #697082;
+        pointer-events: none;
+      }
+
+      .zoombar {
+        position: absolute;
+        right: 20px;
+        bottom: 18px;
+        display: flex;
+        gap: 2px;
+        padding: 4px;
+        background: rgba(11, 14, 20, 0.86);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(6px);
+      }
+      .zoombar button {
+        min-width: 34px;
+        height: 28px;
+        padding: 0 8px;
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        font-size: 12px;
+        letter-spacing: 0.04em;
+      }
+      .zoombar button:hover {
+        color: var(--text);
+      }
+      .zoombar button.on {
+        background: var(--lime);
+        color: var(--lime-ink);
+      }
+
+      .busy {
+        position: absolute;
+        left: 50%;
+        top: 18px;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 12px;
+        background: rgba(11, 14, 20, 0.9);
+        border: 1px solid var(--line);
+        font-size: 12px;
+        color: var(--muted);
+        opacity: 0;
+        transition: opacity 0.18s;
+        pointer-events: none;
+      }
+      .busy.on {
+        opacity: 1;
+      }
+      .busy i {
+        width: 7px;
+        height: 7px;
+        background: var(--lime);
+        animation: pulse 0.9s ease-in-out infinite;
+      }
+      @keyframes pulse {
+        0%,
+        100% {
+          opacity: 0.25;
+        }
+        50% {
+          opacity: 1;
+        }
+      }
+
+      .error {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        max-width: 440px;
+        padding: 18px 20px;
+        background: #161016;
+        border: 1px solid #4a2a34;
+        color: #e7c8cf;
+        font-size: 13px;
+        line-height: 1.7;
+        display: none;
+      }
+      .error.on {
+        display: block;
+      }
+      .error code {
+        display: block;
+        margin-top: 8px;
+        padding: 8px 10px;
+        background: #0e0a10;
+        border: 1px solid #341f28;
+        color: #f0dfe3;
+        font: 12px/1.5 ui-monospace, 'Cascadia Mono', monospace;
+        user-select: text;
+      }
+
+      /* ------------------------------------------------ 控制面板 */
+      .panel {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 18px 20px 16px;
+        overflow-y: auto;
+        background: var(--panel);
+        border-left: 1px solid var(--line);
+      }
+      .panel-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        padding-bottom: 12px;
+        border-bottom: 1px solid var(--line-soft);
+      }
+      .panel-head .title {
+        font-size: 14px;
+        letter-spacing: 0.16em;
+      }
+      .panel-head .title::before {
+        content: '';
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        margin-right: 9px;
+        background: var(--lime);
+        vertical-align: 1px;
+      }
+
+      .group {
+        display: flex;
+        flex-direction: column;
+      }
+      .group[hidden] {
+        display: none;
+      }
+      .glabel {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        margin-bottom: 7px;
+        font-size: 11px;
+        letter-spacing: 0.16em;
+        color: var(--muted);
+      }
+      .glabel output {
+        font: 11px/1 ui-monospace, 'Cascadia Mono', monospace;
+        letter-spacing: 0.04em;
+        color: var(--text);
+      }
+
+      .seg {
+        display: grid;
+        grid-auto-flow: column;
+        grid-auto-columns: 1fr;
+        border: 1px solid var(--line);
+        background: #0d1017;
+        overflow: hidden;
+      }
+      .seg button {
+        height: 30px;
+        padding: 0 4px;
+        border: 0;
+        border-left: 1px solid var(--line-soft);
+        background: transparent;
+        color: var(--muted);
+        font-size: 12px;
+        letter-spacing: 0.04em;
+        transition:
+          background 0.14s,
+          color 0.14s;
+      }
+      .seg button:first-child {
+        border-left: 0;
+      }
+      .seg button:hover {
+        color: var(--text);
+      }
+      .seg button.on {
+        background: var(--lime);
+        color: var(--lime-ink);
+      }
+      .seg.seg4 button {
+        font-size: 11.5px;
+      }
+
+      .time-card {
+        padding: 13px 12px 10px;
+        background: #0d1118;
+        border: 1px solid var(--line);
+      }
+      .time-card .glabel {
+        margin-bottom: 12px;
+      }
+      .time-card input[type='range'] {
+        -webkit-appearance: none;
+        appearance: none;
+        display: block;
+        width: 100%;
+        height: 8px;
+        margin: 0;
+        border: 1px solid #2c3442;
+        background: linear-gradient(
+          90deg,
+          #6d5a88 0%,
+          #8fb3d2 33%,
+          #e2a066 66%,
+          #16203d 100%
+        );
+        cursor: pointer;
+      }
+      .time-card input[type='range']::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 14px;
+        height: 22px;
+        margin-top: -8px;
+        border: 2px solid #0a0d12;
+        background: var(--lime);
+        box-shadow: 0 0 0 1px #000;
+      }
+      .time-card input[type='range']::-moz-range-thumb {
+        width: 12px;
+        height: 20px;
+        border: 2px solid #0a0d12;
+        border-radius: 0;
+        background: var(--lime);
+        box-shadow: 0 0 0 1px #000;
+      }
+      .time-card input[type='range']:focus-visible {
+        outline: 1px solid var(--lime);
+        outline-offset: 3px;
+      }
+      .ticks {
+        display: flex;
+        justify-content: space-between;
+        margin-top: 9px;
+        font-size: 11px;
+        color: #616a7c;
+      }
+      .ticks .on {
+        color: var(--lime);
+      }
+
+      .seed-row {
+        display: flex;
+        gap: 8px;
+      }
+      .seed-row code {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        padding: 0 10px;
+        background: #0d1017;
+        border: 1px solid var(--line);
+        font: 12px/1 ui-monospace, 'Cascadia Mono', monospace;
+        letter-spacing: 0.08em;
+        color: var(--text);
+      }
+      .ghost {
+        padding: 8px 12px;
+        border: 1px solid var(--line);
+        background: #171b24;
+        color: var(--text);
+        font-size: 12px;
+        letter-spacing: 0.04em;
+        transition:
+          border-color 0.14s,
+          background 0.14s;
+      }
+      .ghost:hover {
+        border-color: #3c4759;
+        background: #1b202b;
+      }
+      .export {
+        width: 100%;
+        height: 38px;
+        margin-top: auto;
+      }
+      .export:hover {
+        border-color: var(--lime);
+        color: var(--lime);
+      }
+
+      @media (max-height: 760px) {
+        .panel {
+          gap: 14px;
+          padding-top: 16px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <section class="stage" id="stage">
+        <div class="viewport" id="viewport">
+          <div class="board" id="board">
+            <canvas id="map" width="1" height="1"></canvas>
+            <div class="labels" id="labels"></div>
+          </div>
+        </div>
+
+        <div class="stat" id="stat"></div>
+
+        <div class="busy" id="busy"><i></i>生成中</div>
+
+        <div class="error" id="error"></div>
+
+        <div class="zoombar" id="zoombar">
+          <button data-zoom="1">1×</button>
+          <button data-zoom="2">2×</button>
+          <button data-zoom="3">3×</button>
+          <button data-zoom="4">4×</button>
+          <button data-zoom="fit">适应</button>
+        </div>
+      </section>
+
+      <aside class="panel">
+        <div class="panel-head">
+          <div class="title">地图工作台</div>
+        </div>
+
+        <div class="group">
+          <div class="glabel"><span>视图</span></div>
+          <div class="seg" data-param="mode">
+            <button data-value="world" class="on">世界</button>
+            <button data-value="continent">大陆</button>
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="glabel"><span>主题</span></div>
+          <div class="seg" data-param="theme">
+            <button data-value="snes" class="on">SNES</button>
+            <button data-value="paper">纸面</button>
+            <button data-value="neon">霓虹</button>
+          </div>
+        </div>
+
+        <div class="group" id="packGroup">
+          <div class="glabel"><span>排布</span></div>
+          <div class="seg" data-param="pack">
+            <button data-value="loose">舒展</button>
+            <button data-value="normal" class="on">标准</button>
+            <button data-value="tight">紧密</button>
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="time-card">
+            <div class="glabel"><span>时间</span><output id="clock">12:00 · 白天</output></div>
+            <input type="range" id="time" min="0" max="3" step="0.01" value="1" />
+            <div class="ticks" id="ticks">
+              <span>黎明</span><span class="on">白天</span><span>黄昏</span><span>夜晚</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="glabel"><span>山脉</span></div>
+          <div class="seg seg4" data-param="ridges">
+            <button data-value="none">无</button>
+            <button data-value="few">少</button>
+            <button data-value="normal" class="on">标准</button>
+            <button data-value="many">多</button>
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="glabel"><span>河流</span></div>
+          <div class="seg seg4" data-param="rivers">
+            <button data-value="none">无</button>
+            <button data-value="few">少</button>
+            <button data-value="normal" class="on">标准</button>
+            <button data-value="many">多</button>
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="glabel"><span>湖泊</span></div>
+          <div class="seg seg4" data-param="lakes">
+            <button data-value="none">无</button>
+            <button data-value="few">少</button>
+            <button data-value="normal" class="on">标准</button>
+            <button data-value="many">多</button>
+          </div>
+        </div>
+
+        <div class="group" id="chapterGroup" hidden>
+          <div class="glabel"><span>章节</span></div>
+          <div class="seg" data-param="chapters">
+            <button data-value="6">6</button>
+            <button data-value="10">10</button>
+            <button data-value="16" class="on">16</button>
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="glabel"><span>种子</span></div>
+          <div class="seed-row">
+            <code id="seedVal">20261201</code>
+            <button class="ghost" id="reroll">换一张</button>
+          </div>
+        </div>
+
+        <button class="ghost export" id="export">导出 PNG</button>
+      </aside>
+    </div>
+
+    <script>
+      const $ = (s) => document.querySelector(s);
+      const viewport = $('#viewport');
+      const stage = $('#stage');
+      const board = $('#board');
+      const view = $('#map');
+      const labelsEl = $('#labels');
+      const statEl = $('#stat');
+      const busyEl = $('#busy');
+      const errorEl = $('#error');
+      const clockEl = $('#clock');
+      const ticks = Array.from($('#ticks').children);
+      const timeEl = $('#time');
+      const seedValEl = $('#seedVal');
+      const chapterGroup = $('#chapterGroup');
+      const packGroup = $('#packGroup');
+
+      const viewCtx = view.getContext('2d');
+      const tintCanvas = document.createElement('canvas');
+      const tintCtx = tintCanvas.getContext('2d');
+      const baseCanvas = document.createElement('canvas');
+      const baseCtx = baseCanvas.getContext('2d');
+
+      const state = {
+        mode: 'world',
+        theme: 'snes',
+        ridges: 'normal',
+        rivers: 'normal',
+        lakes: 'normal',
+        chapters: 16,
+        pack: 'normal',
+        seed: 20261201,
+        t: 1,
+        zoom: 2,
+        fit: false,
+      };
+
+      let map = null;
+      let baseData = null;
+      let pan = { x: 0, y: 0 };
+      let dragging = false;
+      let dragStart = null;
+      let reqId = 0;
+      let raf = 0;
+      let pendingFit = true;
+
+      const ZOOMS = [1, 2, 3, 4];
+
+      /* ------------------------------------------------ 生成 / 载入 */
+
+      function setBusy(on) {
+        busyEl.classList.toggle('on', on);
+      }
+
+      function showError(err) {
+        const local =
+          location.protocol !== 'http:' && location.protocol !== 'https:';
+        if (local) {
+          errorEl.innerHTML = `需要本地服务<code>node tools/mapgen/studio.mjs</code><code>http://localhost:4173</code>`;
+        } else {
+          errorEl.innerHTML = `地图没生成出来<code>${String(err && err.message ? err.message : err)}</code>`;
+        }
+        errorEl.classList.add('on');
+      }
+
+      function hideError() {
+        errorEl.classList.remove('on');
+      }
+
+      async function load() {
+        const id = ++reqId;
+        setBusy(true);
+        hideError();
+
+        const query = new URLSearchParams({
+          mode: state.mode,
+          theme: state.theme,
+          ridges: state.ridges,
+          rivers: state.rivers,
+          lakes: state.lakes,
+          chapters: String(state.chapters),
+          seed: String(state.seed),
+          pack: state.pack,
+        });
+
+        try {
+          const res = await fetch(`/api/map?${query}`);
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || res.statusText);
+          if (id !== reqId) return;
+
+          const img = new Image();
+          img.src = data.png;
+          await img.decode();
+          if (id !== reqId) return;
+
+          map = data;
+
+          baseCanvas.width = data.w;
+          baseCanvas.height = data.h;
+          baseCtx.clearRect(0, 0, data.w, data.h);
+          baseCtx.drawImage(img, 0, 0);
+          baseData = baseCtx.getImageData(0, 0, data.w, data.h);
+
+          tintCanvas.width = data.w;
+          tintCanvas.height = data.h;
+
+          statEl.textContent = `${data.w} × ${data.h}`;
+          buildLabels();
+          if (pendingFit) {
+            pendingFit = false;
+            fit();
+          } else {
+            clampPan();
+            draw();
+          }
+        } catch (err) {
+          if (id === reqId) showError(err);
+        } finally {
+          if (id === reqId) setBusy(false);
+        }
+      }
+
+      /* ------------------------------------------------ 昼夜调色 */
+
+      function timeAt(t) {
+        const order = [map.times.dawn, map.times.day, map.times.dusk, map.times.night];
+        const i = Math.min(2, Math.max(0, Math.floor(t)));
+        const f = Math.min(1, Math.max(0, t - i));
+        const a = order[i];
+        const b = order[i + 1];
+        const mix = (p, q) => p + (q - p) * f;
+        return {
+          mul: a.mul.map((v, k) => mix(v, b.mul[k])),
+          add: a.add.map((v, k) => mix(v, b.add[k])),
+          sky: a.sky.map((v, k) => mix(v, b.sky[k])),
+          skyK: mix(a.skyK, b.skyK),
+          lamp: mix(a.lamp, b.lamp),
+        };
+      }
+
+      function applyTime(data, w, h, t) {
+        const k = timeAt(t);
+        const [mr, mg, mb] = k.mul;
+        const [ar, ag, ab] = k.add;
+        const [sr, sg, sb] = k.sky;
+
+        for (let y = 0; y < h; y += 1) {
+          const skyK = k.skyK * (1 - y / h);
+          const inv = 1 - skyK;
+          for (let x = 0; x < w; x += 1) {
+            const o = (y * w + x) * 4;
+            let r = data[o] * mr + ar;
+            let g = data[o + 1] * mg + ag;
+            let b = data[o + 2] * mb + ab;
+            if (skyK > 0) {
+              r = r * inv + sr * skyK;
+              g = g * inv + sg * skyK;
+              b = b * inv + sb * skyK;
+            }
+            data[o] = r;
+            data[o + 1] = g;
+            data[o + 2] = b;
+          }
+        }
+
+        if (k.lamp > 0.001) {
+          for (const lamp of map.lamps) {
+            const radius = lamp.tier >= 5 ? 7 : 4.5;
+            const ri = Math.ceil(radius);
+            for (let dy = -ri; dy <= ri; dy += 1) {
+              for (let dx = -ri; dx <= ri; dx += 1) {
+                const px = lamp.x + dx;
+                const py = lamp.y + dy;
+                if (px < 0 || py < 0 || px >= w || py >= h) continue;
+                const d = Math.hypot(dx, dy);
+                if (d > radius) continue;
+                const kk = (1 - d / radius) ** 2 * k.lamp * 0.85;
+                const o = (py * w + px) * 4;
+                data[o] += 255 * kk;
+                data[o + 1] += 196 * kk;
+                data[o + 2] += 110 * kk;
+              }
+            }
+          }
+        }
+      }
+
+      /* ------------------------------------------------ 绘制 */
+
+      function draw() {
+        if (!map) return;
+        const z = state.zoom;
+        const w = map.w;
+        const h = map.h;
+        const outW = Math.round(w * z);
+        const outH = Math.round(h * z);
+
+        view.width = outW;
+        view.height = outH;
+        view.style.width = `${outW}px`;
+        view.style.height = `${outH}px`;
+        viewCtx.imageSmoothingEnabled = false;
+
+        if (Math.abs(state.t - 1) < 0.002) {
+          tintCtx.putImageData(baseData, 0, 0);
+        } else {
+          const frame = new ImageData(new Uint8ClampedArray(baseData.data), w, h);
+          applyTime(frame.data, w, h, state.t);
+          tintCtx.putImageData(frame, 0, 0);
+        }
+
+        viewCtx.clearRect(0, 0, outW, outH);
+        viewCtx.drawImage(tintCanvas, 0, 0, outW, outH);
+
+        layoutLabels();
+        applyPan();
+        markZoom();
+      }
+
+      function buildLabels() {
+        labelsEl.innerHTML = '';
+        for (const l of map.labels) {
+          const el = document.createElement('div');
+          el.className = `label${l.kind === 'deck' ? ' deck' : ''}`;
+          el.textContent = l.text;
+          el.dataset.x = l.x;
+          el.dataset.y = l.y;
+          el.dataset.kind = l.kind || 'chapter';
+          labelsEl.append(el);
+        }
+      }
+
+      function layoutLabels() {
+        if (!map) return;
+        const z = state.zoom;
+        const showChapters = map.mode === 'world' ? z >= 2 : z >= 1.4;
+        for (const el of labelsEl.children) {
+          const deck = el.dataset.kind === 'deck';
+          el.style.left = `${Number(el.dataset.x) * z}px`;
+          el.style.top = `${Number(el.dataset.y) * z}px`;
+          el.style.fontSize = deck ? '13px' : '12px';
+          el.style.lineHeight = deck ? '15px' : '14px';
+          el.style.display = deck || showChapters ? 'block' : 'none';
+        }
+      }
+
+      function markZoom() {
+        for (const btn of document.querySelectorAll('#zoombar button')) {
+          const v = btn.dataset.zoom;
+          const on =
+            v === 'fit' ? state.fit : !state.fit && Math.abs(state.zoom - Number(v)) < 0.01;
+          btn.classList.toggle('on', on);
+        }
+      }
+
+      /* ------------------------------------------------ 缩放 / 平移 */
+
+      function fit() {
+        if (!map) return;
+        const pad = 130;
+        const zx = (viewport.clientWidth - pad) / map.w;
+        const zy = (viewport.clientHeight - pad) / map.h;
+        state.zoom = Math.max(0.6, Math.min(4, Math.min(zx, zy)));
+        state.fit = true;
+        pan = { x: 0, y: 0 };
+        draw();
+      }
+
+      function setZoom(z) {
+        if (!map) return;
+        state.zoom = Math.max(0.6, Math.min(4, z));
+        state.fit = false;
+        draw();
+      }
+
+      function clampPan() {
+        if (!map) return;
+        const vw = viewport.clientWidth;
+        const vh = viewport.clientHeight;
+        const mw = map.w * state.zoom;
+        const mh = map.h * state.zoom;
+        const lx = Math.max(0, (mw - vw) / 2) + 40;
+        const ly = Math.max(0, (mh - vh) / 2) + 40;
+        pan.x = Math.max(-lx, Math.min(lx, pan.x));
+        pan.y = Math.max(-ly, Math.min(ly, pan.y));
+      }
+
+      function applyPan() {
+        clampPan();
+        board.style.transform = `translate(-50%, -50%) translate(${pan.x}px, ${pan.y}px)`;
+      }
+
+      /* ------------------------------------------------ 时间滑块 */
+
+      const CLOCK = [5.5, 12, 18.5, 22.5];
+
+      function updateClock() {
+        const t = state.t;
+        const i = Math.min(2, Math.max(0, Math.floor(t)));
+        const f = Math.min(1, t - i);
+        const hours = CLOCK[i] + (CLOCK[i + 1] - CLOCK[i]) * f;
+        const hh = Math.floor(hours);
+        const mm = Math.round((hours - hh) * 60) % 60;
+        const phase = t < 0.5 ? '黎明' : t < 1.5 ? '白天' : t < 2.5 ? '黄昏' : '夜晚';
+        clockEl.textContent = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · ${phase}`;
+        ticks.forEach((el, k) => el.classList.toggle('on', k === (t < 0.5 ? 0 : t < 1.5 ? 1 : t < 2.5 ? 2 : 3)));
+      }
+
+      function scheduleDraw() {
+        if (raf) return;
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          draw();
+        });
+      }
+
+      /* ------------------------------------------------ 交互 */
+
+      document.querySelectorAll('.seg').forEach((seg) => {
+        seg.addEventListener('click', (e) => {
+          const btn = e.target.closest('button');
+          if (!btn) return;
+          const param = seg.dataset.param;
+          const raw = btn.dataset.value;
+          const value = param === 'chapters' ? Number(raw) : raw;
+          if (state[param] === value) return;
+          state[param] = value;
+          for (const b of seg.children) b.classList.toggle('on', b === btn);
+          if (param === 'mode') {
+            chapterGroup.hidden = raw !== 'continent';
+            packGroup.hidden = raw === 'continent';
+            pendingFit = true;
+          }
+          load();
+        });
+      });
+
+      $('#reroll').addEventListener('click', () => {
+        state.seed = 1000000 + Math.floor(Math.random() * 8999999);
+        seedValEl.textContent = String(state.seed);
+        load();
+      });
+
+      timeEl.addEventListener('input', () => {
+        state.t = Number(timeEl.value);
+        updateClock();
+        scheduleDraw();
+      });
+
+      document.querySelectorAll('#zoombar button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const v = btn.dataset.zoom;
+          if (v === 'fit') fit();
+          else setZoom(Number(v));
+        });
+      });
+
+      viewport.addEventListener(
+        'wheel',
+        (e) => {
+          if (!map) return;
+          e.preventDefault();
+          const cur = state.zoom;
+          const next =
+            e.deltaY < 0
+              ? ZOOMS.find((z) => z > cur + 0.01) || 4
+              : [...ZOOMS].reverse().find((z) => z < cur - 0.01) || 1;
+          if (next !== cur) setZoom(next);
+        },
+        { passive: false },
+      );
+
+      viewport.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('.zoombar')) return;
+        dragging = true;
+        dragStart = { x: e.clientX - pan.x, y: e.clientY - pan.y };
+        stage.classList.add('dragging');
+      });
+
+      window.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        pan.x = e.clientX - dragStart.x;
+        pan.y = e.clientY - dragStart.y;
+        applyPan();
+      });
+
+      window.addEventListener('pointerup', () => {
+        dragging = false;
+        stage.classList.remove('dragging');
+      });
+
+      window.addEventListener('resize', () => {
+        if (!map) return;
+        clampPan();
+        draw();
+      });
+
+      $('#export').addEventListener('click', () => {
+        if (!map) return;
+        view.toBlob((blob) => {
+          const a = document.createElement('a');
+          const t = clockEl.textContent.replace(/[^\d]/g, '').slice(0, 4);
+          a.download = `map-${map.mode}-${map.theme}-${map.seed}-${t}.png`;
+          a.href = URL.createObjectURL(blob);
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 1200);
+        }, 'image/png');
+      });
+
+      updateClock();
+      load();
+    </script>
+  </body>
+</html>
