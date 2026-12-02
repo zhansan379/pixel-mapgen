@@ -46,6 +46,20 @@ function clamp(n, lo, hi) {
   return Math.min(hi, Math.max(lo, n));
 }
 
+/** 章节区域归属：R 低字节、G 高字节，0 = 海/无主 */
+function encodeOwners(w, h, owners) {
+  const rgba = Buffer.alloc(w * h * 4);
+  for (let i = 0; i < w * h; i += 1) {
+    const id = owners[i] || 0;
+    const o = i * 4;
+    rgba[o] = id & 255;
+    rgba[o + 1] = (id >> 8) & 255;
+    rgba[o + 2] = 0;
+    rgba[o + 3] = 255;
+  }
+  return encodePNG(w, h, rgba);
+}
+
 function build(params) {
   const mode = params.mode === 'continent' ? 'continent' : 'world';
   const theme = THEMES.includes(params.theme) ? params.theme : 'snes';
@@ -69,10 +83,11 @@ function build(params) {
   const started = Date.now();
   const map =
     mode === 'world'
-      ? generateWorld({ seed, theme, decks, options, pack })
-      : generateContinent({ seed, theme, chapters, options });
+      ? generateWorld({ seed, theme, decks, options, pack, allLabels: true })
+      : generateContinent({ seed, theme, chapters, options, allLabels: true });
 
   const png = encodePNG(map.w, map.h, map.rgba).toString('base64');
+  const regions = encodeOwners(map.w, map.h, map.owner).toString('base64');
   const payload = {
     mode,
     theme,
@@ -85,6 +100,7 @@ function build(params) {
     lamps: map.lamps,
     times: TIMES,
     png: `data:image/png;base64,${png}`,
+    regions: `data:image/png;base64,${regions}`,
     ms: Date.now() - started,
   };
 

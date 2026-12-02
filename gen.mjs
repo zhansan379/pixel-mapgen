@@ -161,6 +161,7 @@ const moist = new Float32Array(MAXW * MAXH);
 const lake = new Uint8Array(MAXW * MAXH);
 const fillLevel = new Float32Array(MAXW * MAXH);
 const coastDist = new Float32Array(MAXW * MAXH);
+const owner = new Uint16Array(MAXW * MAXH);
 const lamps = [];
 
 function px(x, y, c) {
@@ -1157,19 +1158,30 @@ function fogRegions(seeds, tiers, seed) {
   for (let y = 0; y < H; y += 1) {
     for (let x = 0; x < W; x += 1) {
       if (!isLand(x, y)) continue;
-      let best = 0;
-      let bestD = Infinity;
+      let fogBest = 0;
+      let fogD = Infinity;
+      let ownBest = 0;
+      let ownD = Infinity;
       for (let s = 0; s < seeds.length; s += 1) {
-        const w =
-          (valueNoise(x * 0.05 + s * 37.3, y * 0.05 + s * 17.7, seed + 131) - 0.5) * 1900 +
-          (valueNoise(x * 0.14 + s * 11.1, y * 0.14 + s * 5.3, seed + 173) - 0.5) * 520;
-        const d = (x - seeds[s].x) ** 2 + (y - seeds[s].y) ** 2 + w;
-        if (d < bestD) {
-          bestD = d;
-          best = s;
+        const dist = (x - seeds[s].x) ** 2 + (y - seeds[s].y) ** 2;
+        const n1 = valueNoise(x * 0.05 + s * 37.3, y * 0.05 + s * 17.7, seed + 131) - 0.5;
+        const n2 = valueNoise(x * 0.14 + s * 11.1, y * 0.14 + s * 5.3, seed + 173) - 0.5;
+
+        // 迷雾用大一点的噪声，边界更碎
+        const dFog = dist + n1 * 1900 + n2 * 520;
+        if (dFog < fogD) {
+          fogD = dFog;
+          fogBest = s;
+        }
+        // 领地用小一点的噪声，保证每块地紧凑、能包住自己的地名
+        const dOwn = dist + n1 * 700 + n2 * 220;
+        if (dOwn < ownD) {
+          ownD = dOwn;
+          ownBest = s;
         }
       }
-      if (tiers[best] <= 0) fogged[y * W + x] = 1;
+      owner[y * W + x] = ownBest + 1;
+      if (tiers[fogBest] <= 0) fogged[y * W + x] = 1;
     }
   }
   for (let y = 1; y < H - 1; y += 1) {
@@ -1183,87 +1195,158 @@ function fogRegions(seeds, tiers, seed) {
   }
 }
 
+/**
+ * 把岛屿贴图上但不在地形陆地里的像素（城堡屋顶、树冠、礁石等落在海岸线上的外沿）
+ * 归给相邻的章节领地，避免出现「看得见却不属于任何章节」的碎块。
+ */
+function growOwner() {
+  for (let pass = 0; pass < 12; pass += 1) {
+    let changed = false;
+    for (let y = 1; y < H - 1; y += 1) {
+      for (let x = 1; x < W - 1; x += 1) {
+        const i = y * W + x;
+        if (owner[i] || idx[i] <= C.FOAM) continue;
+        const near = owner[i - 1] || owner[i + 1] || owner[i - W] || owner[i + W];
+        if (near) {
+          owner[i] = near;
+          changed = true;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+}
+
 // ---------------------------------------------------------------- 地名
 
-function layoutLabels(seeds, tiers, chapters) {
+function layoutLabels(seeds, tiers, chapters, all = false, reserve = null) {
   const placed = [{ x: 0, y: 0, w: 44, h: 16 }];
+  if (reserve) placed.push({ x: reserve.x, y: reserve.y, w: reserve.w, h: reserve.h });
   const labels = [];
   const order = seeds
     .map((s, i) => ({ s, i, t: tiers[i] ?? 0 }))
-    .filter((o) => o.t >= 3 && chapters[o.i])
+    .filter((o) => chapters[o.i] && (all || o.t >= 3))
     .sort((a, b) => b.t - a.t || a.i - b.i);
+
+  // 每个区域的范围和重心，只扫一遍
+  const stats = new Map();
+  for (let y = 0; y < H; y += 1) {
+    for (let x = 0; x < W; x += 1) {
+      const r = owner[y * W + x];
+      if (!r) continue;
+      let st = stats.get(r);
+      if (!st) {
+        st = { minX: x, maxX: x, minY: y, maxY: y, sx: 0, sy: 0, n: 0 };
+        stats.set(r, st);
+      }
+      if (x < st.minX) st.minX = x;
+      if (x > st.maxX) st.maxX = x;
+      if (y < st.minY) st.minY = y;
+      if (y > st.maxY) st.maxY = y;
+      st.sx += x;
+      st.sy += y;
+      st.n += 1;
+    }
+  }
+
+  const rect = (x, y, w, h) => ({ x, y, w, h });
+  const overlapArea = (a, b) => {
+    const ow = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+    const oh = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+    return ow > 0 && oh > 0 ? ow * oh : 0;
+  };
+  const coverage = (x, y, w, h, region) => {
+    let inside = 0;
+    let total = 0;
+    const rows = [y + 1, y + Math.floor(h / 2), y + h - 2];
+    for (let xx = x + 2; xx < x + w - 2; xx += 3) {
+      for (const yy of rows) {
+        total += 1;
+        if (owner[yy * W + xx] === region) inside += 1;
+      }
+    }
+    return total ? inside / total : 0;
+  };
 
   for (const { s, i, t } of order) {
     const text = chapters[i].name;
     // 地名按 2x 显示，1x 网格里每个字占 6px
     const w = text.length * 6 + 1;
     const h = 7;
-    const cands = [
-      [s.x + 10, s.y - 9],
-      [s.x - 10 - w, s.y - 9],
-      [s.x + 17, s.y - 9],
-      [s.x - 17 - w, s.y - 9],
-      [s.x + 26, s.y - 9],
-      [s.x - 26 - w, s.y - 9],
-      [s.x + 36, s.y - 9],
-      [s.x - 36 - w, s.y - 9],
-      [s.x - w / 2, s.y - 15],
-      [s.x - w / 2, s.y + 5],
-      [s.x + 10, s.y - 16],
-      [s.x - 10 - w, s.y - 16],
-    ];
-    const scored = cands
-      .map(([cx, cy]) => {
-        const x = Math.round(Math.max(2, Math.min(W - w - 2, cx)));
-        const y = Math.round(Math.max(2, Math.min(H - h - 2, cy)));
-        let water = 0;
-        let total = 0;
-        for (let yy = y; yy < y + h; yy += 1) {
-          for (let xx = x; xx < x + w; xx += 2) {
-            total += 1;
-            if (idx[yy * W + xx] <= C.SHALLOW) water += 1;
-          }
-        }
-        return { x, y, w, h, score: total ? water / total : 0 };
-      })
-      .map((c) => ({
-        ...c,
-        score: c.score - Math.hypot(c.x + c.w / 2 - s.x, c.y + c.h / 2 - s.y) * 0.008,
-      }))
-      .sort((a, b) => b.score - a.score);
+    const region = i + 1;
+    const cands = [];
 
-    let pick = null;
-    for (const c of scored) {
-      const hit =
-        placed.some(
-          (p) =>
-            !(c.x + c.w + 2 < p.x || c.x > p.x + p.w + 2 || c.y + c.h + 2 < p.y || c.y > p.y + p.h + 2),
-        ) ||
-        seeds.some(
-          (o) =>
-            !(c.x + c.w < o.x - 7 || c.x > o.x + 7 || c.y + c.h < o.y - 18 || c.y > o.y + 2),
-        );
-      if (!hit) {
-        pick = { x: c.x, y: c.y, w, h };
-        break;
+    const push = (x, y) => {
+      cands.push({
+        x: Math.round(Math.max(2, Math.min(W - w - 2, x))),
+        y: Math.round(Math.max(2, Math.min(H - h - 2, y))),
+      });
+    };
+
+    // 建筑周围的传统位置，作为候选补充
+    for (const [dx, dy] of [
+      [10, -9],
+      [-10 - w, -9],
+      [17, -9],
+      [-17 - w, -9],
+      [26, -9],
+      [-26 - w, -9],
+      [36, -9],
+      [-36 - w, -9],
+      [-w / 2, -15],
+      [-w / 2, 5],
+      [10, -16],
+      [-10 - w, -16],
+    ]) {
+      push(s.x + dx, s.y + dy);
+    }
+
+    const st = stats.get(region);
+    if (st && st.n > 0) {
+      // 在区域内部铺候选：标签中心落在这一章的领地里
+      for (let y = st.minY; y <= st.maxY; y += 2) {
+        for (let x = st.minX; x <= st.maxX; x += 2) {
+          if (owner[y * W + x] !== region) continue;
+          push(x - w / 2, y - h / 2);
+        }
       }
+      push(st.sx / st.n - w / 2, st.sy / st.n - h / 2);
     }
-    if (!pick) {
-      pick = {
-        x: Math.round(Math.max(2, Math.min(W - w - 2, s.x - w / 2))),
-        y: Math.round(Math.max(2, Math.min(H - h - 2, s.y - 15))),
-        w,
-        h,
-      };
+
+    const seen = new Set();
+    const scored = [];
+    for (const c of cands) {
+      const key = `${c.x},${c.y}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const box = rect(c.x, c.y, w, h);
+      const cov = st ? coverage(c.x, c.y, w, h, region) : 0;
+      let overlap = 0;
+      for (const p of placed) overlap += overlapArea(box, p);
+      let seedHit = 0;
+      for (const o of seeds) seedHit += overlapArea(box, rect(o.x - 7, o.y - 18, 14, 20));
+      const dist = Math.hypot(c.x + w / 2 - s.x, c.y + h / 2 - s.y);
+
+      // 先保证字号框尽量落进自己的领地，其次避开建筑和已放地名
+      scored.push({ ...c, score: cov * 1200 - overlap * 6 - seedHit * 5 - dist });
     }
-    placed.push(pick);
-    labels.push({ ...pick, text, tx: s.x, ty: s.y, tier: t });
+    scored.sort((a, b) => b.score - a.score);
+
+    const pick = scored[0] ?? {
+      x: Math.round(Math.max(2, Math.min(W - w - 2, s.x - w / 2))),
+      y: Math.round(Math.max(2, Math.min(H - h - 2, s.y - 15))),
+    };
+
+    const box = rect(pick.x, pick.y, w, h);
+    placed.push(box);
+    labels.push({ ...box, text, tx: s.x, ty: s.y, tier: t, region });
   }
   return labels;
 }
 
 // ---------------------------------------------------------------- 世界图
-function runIsland(deck, seed0, islandH) {
+function runIsland(deck, seed0, islandH, allLabels = false) {
   const build = (sd) => {
     W = 160;
     H = islandH;
@@ -1272,6 +1355,7 @@ function runIsland(deck, seed0, islandH) {
     occupied.fill(0);
     height.fill(0);
     mount.fill(0);
+    owner.fill(0);
     const maxV = buildTerrain(sd);
     computeWater();
     buildMountains(sd);
@@ -1300,12 +1384,15 @@ function runIsland(deck, seed0, islandH) {
   }
   seeds.forEach((s, i) => drawBuilding(s, tiers[i]));
   fogRegions(seeds, tiers, seed);
+  growOwner();
 
   seeds.forEach((s, i) => {
     if ((tiers[i] ?? 0) >= 3) lamps.push({ x: s.x, y: s.y - 4, tier: tiers[i] });
   });
 
-  return layoutLabels(seeds, tiers, deck.chapters);
+  const deckW = deck.name.length * 6 + 1;
+  const reserve = { x: Math.round(W / 2 - deckW / 2), y: Math.round(H / 2 - 4), w: deckW, h: 7 };
+  return layoutLabels(seeds, tiers, deck.chapters, allLabels, reserve);
 }
 
 // ---------------------------------------------------------------- 世界图排布
@@ -1313,9 +1400,9 @@ function runIsland(deck, seed0, islandH) {
 // 世界图里一座岛的占位盒是 160 × h；泊松盘按半径 (h/2) 做间距。
 // fill = 岛屿占位盒总面积 / 画布面积，用来从面积反推画布高度。
 const PACKING = {
-  loose: { k: 0.96, fill: 0.72, salt: 11 },
-  normal: { k: 0.84, fill: 0.9, salt: 29 },
-  tight: { k: 0.72, fill: 1.02, salt: 47 },
+  loose: { k: 0.96, fill: 0.55, salt: 11 },
+  normal: { k: 0.84, fill: 0.68, salt: 29 },
+  tight: { k: 0.72, fill: 0.95, salt: 47 },
 };
 
 const ISLAND_W = 160;
@@ -1414,9 +1501,12 @@ function poissonIslands(sizes, WW, pad, pack, layoutSeed) {
       const used = new Set();
       const chosen = [];
       let nodes = 0;
+      const rand = mulberry32(
+        (layoutSeed * 131 + level * 977 + rep * 7919 + preset.salt) >>> 0,
+      );
 
-      // 回溯选点：优先挑「离已选点最远」的候选，四角会先被占住；
-      // 某座岛放不下就退回上一层换点，避免贪心选到死路。
+      // 回溯选点：候选按「离已选点最远 + 尽量错开行高」排序，
+      // 然后在候选里随机挑，避免每次都把岛摆成整齐的 2×3 方阵。
       const place = (depth) => {
         if (depth === order.length) return true;
         if ((nodes += 1) > 24000) return false;
@@ -1431,6 +1521,7 @@ function poissonIslands(sizes, WW, pad, pack, layoutSeed) {
           if (p.y - hy < pad || p.y + hy > WH - pad) continue;
 
           let gap = Infinity;
+          let rowGap = Infinity;
           let valid = true;
           for (const q of chosen) {
             const need = preset.k * (radii[i] + radii[q.i]);
@@ -1440,16 +1531,23 @@ function poissonIslands(sizes, WW, pad, pack, layoutSeed) {
               break;
             }
             gap = Math.min(gap, d - need);
+            rowGap = Math.min(rowGap, Math.abs(p.y - q.y));
           }
           if (!valid) continue;
 
-          const score =
+          const base =
             depth === 0 ? Math.hypot(p.x - WW / 2, p.y - WH / 2) : gap;
-          scored.push({ c, score });
+          const stagger = Number.isFinite(rowGap) ? Math.min(rowGap, 90) : 90;
+          scored.push({ c, score: base + stagger * 2.2 });
         }
 
         scored.sort((a, b) => b.score - a.score);
-        for (const s of scored.slice(0, 10)) {
+        const top = scored.slice(0, 60);
+        for (let k = top.length - 1; k > 0; k -= 1) {
+          const j = Math.floor(rand() * (k + 1));
+          [top[k], top[j]] = [top[j], top[k]];
+        }
+        for (const s of top) {
           used.add(s.c);
           chosen.push({ i, x: points[s.c].x, y: points[s.c].y });
           if (place(depth + 1)) return true;
@@ -1530,14 +1628,18 @@ function buildWorld(world, options = {}) {
 
   const widx = new Uint8Array(WW * WH).fill(C.DEEP);
   const wfog = new Uint8Array(WW * WH);
+  const wowner = new Uint16Array(WW * WH);
   const labels = [];
   const deckLabels = [];
+  let regionBase = 0;
   lamps.length = 0;
 
   world.decks.forEach((deck, k) => {
     const { x: ox, y: oy, h } = slots[k];
     const lampMark = lamps.length;
-    const chapterLabels = runIsland(deck, deck.seed ?? 1, h);
+    const chapterLabels = runIsland(deck, deck.seed ?? 1, h, options.allLabels);
+    let localMax = 0;
+    for (let i = 0; i < W * H; i += 1) if (owner[i] > localMax) localMax = owner[i];
     for (let li = lampMark; li < lamps.length; li += 1) {
       lamps[li].x += ox;
       lamps[li].y += oy;
@@ -1551,18 +1653,32 @@ function buildWorld(world, options = {}) {
         if (di < 0 || di >= widx.length) continue;
         widx[di] = idx[si];
         wfog[di] = fogged[si];
+        const o = owner[si];
+        if (o) wowner[di] = o + regionBase;
       }
     }
 
     for (const l of chapterLabels) {
-      labels.push({ ...l, x: l.x + ox, y: l.y + oy, tx: l.tx + ox, ty: l.ty + oy });
+      labels.push({
+        ...l,
+        x: l.x + ox,
+        y: l.y + oy,
+        tx: l.tx + ox,
+        ty: l.ty + oy,
+        region: l.region + regionBase,
+      });
     }
+
+    const regions = [];
+    for (let r = 1; r <= localMax; r += 1) regions.push(regionBase + r);
     deckLabels.push({
       text: deck.name,
       cx: ox + ISLAND_W / 2,
       cy: oy + h / 2,
       w: deck.name.length * 6 + 1,
+      regions,
     });
+    regionBase += localMax;
   });
 
   paintSea(widx, WW, WH);
@@ -1582,10 +1698,11 @@ function buildWorld(world, options = {}) {
       ty: d.cy,
       tier: 9,
       kind: 'deck',
+      regions: d.regions,
     });
   }
 
-  return { WW, WH, widx, wfog, labels };
+  return { WW, WH, widx, wfog, wowner, labels };
 }
 
 /** 海面：波纹、暗涌、零散礁石 */
@@ -1850,6 +1967,7 @@ function main() {
   seeds.forEach((s, i) => drawBuilding(s, tiers[i]));
 
   fogRegions(seeds, tiers, seed);
+  growOwner();
 
   for (const theme of Object.keys(PALETTES)) {
     const rgba = render(theme);
@@ -1898,6 +2016,7 @@ function resetBoard() {
   height.fill(0);
   mount.fill(0);
   lake.fill(0);
+  owner.fill(0);
   lamps.length = 0;
 }
 
@@ -1907,6 +2026,7 @@ export function generateContinent({
   chapters = 16,
   route = null,
   options = {},
+  allLabels = false,
 } = {}) {
   useOptions(options);
   resetBoard();
@@ -1936,11 +2056,12 @@ export function generateContinent({
   }
   seeds.forEach((s, i) => drawBuilding(s, tiers[i]));
   fogRegions(seeds, tiers, seed ?? 1);
+  growOwner();
   seeds.forEach((s, i) => {
     if ((tiers[i] ?? 0) >= 3) lamps.push({ x: s.x, y: s.y - 4, tier: tiers[i] });
   });
 
-  const labels = layoutLabels(seeds, tiers, list);
+  const labels = layoutLabels(seeds, tiers, list, allLabels);
   const rgba = render(PALETTES[theme] ? theme : 'snes');
   return {
     w: W,
@@ -1948,6 +2069,7 @@ export function generateContinent({
     rgba: Buffer.from(rgba),
     labels,
     lamps: lamps.map((l) => ({ ...l })),
+    owner: Uint16Array.from(owner.subarray(0, W * H)),
     seed: seed ?? 1,
   };
 }
@@ -1958,6 +2080,7 @@ export function generateWorld({
   decks = [],
   options = {},
   pack = 'normal',
+  allLabels = false,
 } = {}) {
   useOptions(options);
   resetBoard();
@@ -1967,7 +2090,7 @@ export function generateWorld({
     ...d,
     seed: ((d.seed ?? 1) + seed * 1319 + i * 17) % 100000000,
   }));
-  const built = buildWorld({ decks: shifted }, { pack, layoutSeed: seed });
+  const built = buildWorld({ decks: shifted }, { pack, layoutSeed: seed, allLabels });
   const rgba = renderWorld(PALETTES[theme] ? theme : 'snes', built);
   return {
     w: built.WW,
@@ -1975,6 +2098,7 @@ export function generateWorld({
     rgba: Buffer.from(rgba),
     labels: built.labels,
     lamps: lamps.map((l) => ({ ...l })),
+    owner: built.wowner,
     seed,
   };
 }

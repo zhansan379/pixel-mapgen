@@ -100,11 +100,27 @@
         white-space: nowrap;
         font-family: 'FusionPixel', 'PingFang SC', sans-serif;
         color: #f7efdc;
+        pointer-events: auto;
+        cursor: pointer;
         text-shadow:
           -1px 0 #17140f,
           1px 0 #17140f,
           0 -1px #17140f,
           0 1px #17140f;
+      }
+      .label:hover {
+        color: var(--lime);
+      }
+      .label.active {
+        color: var(--lime);
+      }
+      .label.low {
+        color: #b7c3a2;
+        opacity: 0.8;
+      }
+      .label.low.active {
+        color: var(--lime);
+        opacity: 1;
       }
       .label.deck {
         padding: 2px 6px;
@@ -112,6 +128,14 @@
         background: #2b2318;
         box-shadow: 0 0 0 1px #0f0d0a;
         text-shadow: none;
+      }
+      .label.deck:hover {
+        color: #fdf6e3;
+        box-shadow: 0 0 0 1px var(--lime);
+      }
+      .label.deck.active {
+        color: #fdf6e3;
+        box-shadow: 0 0 0 1px var(--lime);
       }
 
       .stat {
@@ -550,6 +574,8 @@
       const tintCtx = tintCanvas.getContext('2d');
       const baseCanvas = document.createElement('canvas');
       const baseCtx = baseCanvas.getContext('2d');
+      const maskCanvas = document.createElement('canvas');
+      const maskCtx = maskCanvas.getContext('2d');
 
       const state = {
         mode: 'world',
@@ -567,6 +593,8 @@
 
       let map = null;
       let baseData = null;
+      let ownerGrid = null;
+      let selection = null;
       let pan = { x: 0, y: 0 };
       let dragging = false;
       let dragStart = null;
@@ -601,6 +629,7 @@
         const id = ++reqId;
         setBusy(true);
         hideError();
+        selection = null;
 
         const query = new URLSearchParams({
           mode: state.mode,
@@ -634,6 +663,24 @@
 
           tintCanvas.width = data.w;
           tintCanvas.height = data.h;
+
+          ownerGrid = null;
+          if (data.regions) {
+            const regionImg = new Image();
+            regionImg.src = data.regions;
+            await regionImg.decode();
+            if (id !== reqId) return;
+            const rc = document.createElement('canvas');
+            rc.width = data.w;
+            rc.height = data.h;
+            const rctx = rc.getContext('2d', { willReadFrequently: true });
+            rctx.drawImage(regionImg, 0, 0);
+            const rd = rctx.getImageData(0, 0, data.w, data.h).data;
+            ownerGrid = new Uint16Array(data.w * data.h);
+            for (let i = 0; i < ownerGrid.length; i += 1) {
+              ownerGrid[i] = rd[i * 4] | (rd[i * 4 + 1] << 8);
+            }
+          }
 
           statEl.textContent = `${data.w} × ${data.h}`;
           buildLabels();
@@ -743,6 +790,11 @@
         viewCtx.clearRect(0, 0, outW, outH);
         viewCtx.drawImage(tintCanvas, 0, 0, outW, outH);
 
+        if (selection && ownerGrid) {
+          viewCtx.imageSmoothingEnabled = false;
+          viewCtx.drawImage(maskCanvas, 0, 0, outW, outH);
+        }
+
         layoutLabels();
         applyPan();
         markZoom();
@@ -757,8 +809,122 @@
           el.dataset.x = l.x;
           el.dataset.y = l.y;
           el.dataset.kind = l.kind || 'chapter';
+          el.dataset.tier = String(l.tier ?? 0);
+          if (l.kind !== 'deck' && (l.tier ?? 0) < 3) el.classList.add('low');
+          if (l.region) el.dataset.region = String(l.region);
+          if (l.regions && l.regions.length) el.dataset.regions = l.regions.join(',');
           labelsEl.append(el);
         }
+      }
+
+      function buildRegionMask(ids) {
+        if (!ownerGrid || !map) return;
+        const w = map.w;
+        const h = map.h;
+        const frame = new ImageData(w, h);
+        const d = frame.data;
+        const keep = new Uint8Array(w * h);
+
+        if (ids.size === 1) {
+          // 单章节：只框和种子相连的最大的那块陆地。
+          // 离岸小岛礁虽然在数据上仍归这一章，但不跟着画边框，避免“一章三座岛”。
+          const region = ids.values().next().value;
+          const seen = new Uint8Array(w * h);
+          const stack = [];
+          let best = null;
+          let bestLen = 0;
+
+          for (let i = 0; i < w * h; i += 1) {
+            if (seen[i] || ownerGrid[i] !== region) continue;
+            const comp = [];
+            seen[i] = 1;
+            stack.push(i);
+            while (stack.length) {
+              const cur = stack.pop();
+              comp.push(cur);
+              const cx = cur % w;
+              const cy = (cur / w) | 0;
+              for (let dy = -1; dy <= 1; dy += 1) {
+                for (let dx = -1; dx <= 1; dx += 1) {
+                  if (!dx && !dy) continue;
+                  const nx = cx + dx;
+                  const ny = cy + dy;
+                  if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                  const j = ny * w + nx;
+                  if (seen[j] || ownerGrid[j] !== region) continue;
+                  seen[j] = 1;
+                  stack.push(j);
+                }
+              }
+            }
+            if (comp.length > bestLen) {
+              bestLen = comp.length;
+              best = comp;
+            }
+          }
+          if (best) for (const i of best) keep[i] = 1;
+        } else {
+          // 技能系牌匾：整座岛的所有章节领地 + 离岸小岛一起框
+          for (let i = 0; i < w * h; i += 1) {
+            if (ids.has(ownerGrid[i])) keep[i] = 1;
+          }
+        }
+
+        const multi = ids.size > 1;
+
+        for (let y = 0; y < h; y += 1) {
+          for (let x = 0; x < w; x += 1) {
+            const i = y * w + x;
+            if (!keep[i]) continue;
+
+            let border = x === 0 || y === 0 || x === w - 1 || y === h - 1;
+            if (!border) {
+              const around = [i - 1, i + 1, i - w, i + w];
+              for (const j of around) {
+                if (multi) {
+                  // 技能系：章节和章节之间也要画线，所以按 owner 判断
+                  if (ownerGrid[j] !== ownerGrid[i]) {
+                    border = true;
+                    break;
+                  }
+                } else if (!keep[j]) {
+                  border = true;
+                  break;
+                }
+              }
+            }
+
+            const o = i * 4;
+            d[o] = 221;
+            d[o + 1] = 255;
+            d[o + 2] = 73;
+            d[o + 3] = border ? 255 : 44;
+          }
+        }
+
+        maskCanvas.width = w;
+        maskCanvas.height = h;
+        maskCtx.putImageData(frame, 0, 0);
+      }
+
+      function clearSelection() {
+        if (!selection) return;
+        selection.el.classList.remove('active');
+        selection = null;
+        scheduleDraw();
+      }
+
+      function selectRegion(el, ids) {
+        if (selection && selection.el === el) {
+          clearSelection();
+          return;
+        }
+        if (selection) selection.el.classList.remove('active');
+        const set = new Set(ids);
+        buildRegionMask(set);
+        selection = { el, ids: set };
+        el.classList.add('active');
+        scheduleDraw();
       }
 
       function layoutLabels() {
@@ -862,6 +1028,7 @@
             packGroup.hidden = raw === 'continent';
             pendingFit = true;
           }
+          if (param === 'pack') pendingFit = true;
           load();
         });
       });
@@ -901,8 +1068,20 @@
         { passive: false },
       );
 
+      labelsEl.addEventListener('click', (e) => {
+        const el = e.target.closest('.label');
+        if (!el || !ownerGrid) return;
+        let ids = [];
+        if (el.dataset.region) ids = [Number(el.dataset.region)];
+        else if (el.dataset.regions) ids = el.dataset.regions.split(',').map(Number);
+        if (!ids.length) return;
+        selectRegion(el, ids);
+      });
+
       viewport.addEventListener('pointerdown', (e) => {
         if (e.target.closest('.zoombar')) return;
+        if (e.target.closest('.label')) return;
+        clearSelection();
         dragging = true;
         dragStart = { x: e.clientX - pan.x, y: e.clientY - pan.y };
         stage.classList.add('dragging');
