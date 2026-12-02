@@ -1,4 +1,4 @@
-# Pixel Mapgen · 像素地图生成器
+﻿# Pixel Mapgen · 像素地图生成器
 
 从「技能系 / 章节 / 掌握度」生成 16-bit 风格的像素世界图和大陆图。地形、海岸线、河流、湖泊、山脉、植被、城镇和建筑全部程序化生成，不依赖外部素材。
 
@@ -140,4 +140,5 @@ assets/         FusionPixel 像素字体（OFL）
 
 ---
 
-从 [ListDungeon](https://github.com/zhansan379) 的地图生成器拆分出来的独立工具。
+从 ListDungeon 项目的地图生成器拆分出来的独立工具。
+
