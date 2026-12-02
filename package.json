@@ -1,0 +1,24 @@
+{
+  "name": "pixel-mapgen",
+  "version": "0.1.0",
+  "description": "Procedural 16-bit pixel-art world and continent maps from skill decks, chapters and mastery levels.",
+  "type": "module",
+  "license": "MIT",
+  "private": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node studio.mjs",
+    "gen": "node gen.mjs",
+    "gen:world": "node gen.mjs --world=sample-world.json",
+    "gen:continent": "node gen.mjs --seed=20261201"
+  },
+  "keywords": [
+    "pixel-art",
+    "procedural-generation",
+    "map-generator",
+    "rpg",
+    "game-dev"
+  ]
+}
