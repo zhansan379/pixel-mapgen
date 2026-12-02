@@ -1,0 +1,70 @@
+{
+  "decks": [
+    {
+      "name": "操作系统",
+      "seed": 20261201,
+      "chapters": [
+        { "name": "进程与线程", "tier": 5 },
+        { "name": "调度算法", "tier": 4 },
+        { "name": "内存管理", "tier": 3 },
+        { "name": "文件系统", "tier": 3 },
+        { "name": "IO 管理", "tier": 1 },
+        { "name": "网络协议", "tier": 0 }
+      ]
+    },
+    {
+      "name": "线性代数",
+      "seed": 771203,
+      "chapters": [
+        { "name": "行列式", "tier": 5 },
+        { "name": "矩阵", "tier": 4 },
+        { "name": "向量组", "tier": 2 },
+        { "name": "特征值", "tier": 0 },
+        { "name": "二次型", "tier": 0 }
+      ]
+    },
+    {
+      "name": "计算机网络",
+      "seed": 9917,
+      "chapters": [
+        { "name": "物理层", "tier": 4 },
+        { "name": "链路层", "tier": 3 },
+        { "name": "网络层", "tier": 2 },
+        { "name": "传输层", "tier": 0 }
+      ]
+    },
+    {
+      "name": "数据结构",
+      "seed": 441027,
+      "chapters": [
+        { "name": "数组与链表", "tier": 5 },
+        { "name": "栈与队列", "tier": 5 },
+        { "name": "二叉树", "tier": 4 },
+        { "name": "堆", "tier": 3 },
+        { "name": "图", "tier": 2 },
+        { "name": "排序", "tier": 1 },
+        { "name": "哈希表", "tier": 0 }
+      ]
+    },
+    {
+      "name": "英语词汇",
+      "seed": 8231,
+      "chapters": [
+        { "name": "词根 abc", "tier": 4 },
+        { "name": "高频 500", "tier": 3 },
+        { "name": "学术词", "tier": 1 },
+        { "name": "短语动词", "tier": 0 }
+      ]
+    },
+    {
+      "name": "产品设计",
+      "seed": 650119,
+      "chapters": [
+        { "name": "需求分析", "tier": 3 },
+        { "name": "交互流程", "tier": 2 },
+        { "name": "视觉稿", "tier": 1 },
+        { "name": "可用性测试", "tier": 0 }
+      ]
+    }
+  ]
+}

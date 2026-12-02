@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>世界图 · 可缩放</title>
+    <style>
+      @font-face {
+        font-family: 'FusionPixel';
+        src: url('./assets/FusionPixel.woff2') format('woff2');
+        font-display: block;
+      }
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        display: flex;
+        justify-content: center;
+        padding: 28px;
+        background: #14161c;
+        font-family: 'FusionPixel', 'PingFang SC', sans-serif;
+        -webkit-font-smoothing: none;
+      }
+      .phone {
+        position: relative;
+        width: 375px;
+        height: 812px;
+        overflow: hidden;
+        background: #16304f;
+        border-radius: 18px;
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+        touch-action: none;
+        cursor: grab;
+      }
+      .phone.dragging { cursor: grabbing; }
+      .map {
+        position: absolute;
+        image-rendering: pixelated;
+        transform-origin: 0 0;
+      }
+      .label {
+        position: absolute;
+        white-space: nowrap;
+        color: #f7efdc;
+        text-shadow: -1px 0 #17140f, 1px 0 #17140f, 0 -1px #17140f, 0 1px #17140f;
+      }
+      .label.deck {
+        padding: 2px 6px;
+        color: #fdf6e3;
+        background: #2b2318;
+        box-shadow: 0 0 0 1px #0f0d0a;
+        text-shadow: none;
+      }
+      .zoom {
+        position: absolute;
+        right: 14px;
+        bottom: 22px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .zoom div {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 36px;
+        height: 36px;
+        font-size: 18px;
+        color: #fdf6e3;
+        background: #2b2318;
+        box-shadow: 0 0 0 1px #0f0d0a;
+        cursor: pointer;
+        user-select: none;
+      }
+      .zoom div:active { transform: translateY(1px); }
+    </style>
+  </head>
+  <body>
+    <div class="phone" id="phone">
+      <img class="map" id="map" src="./out/world-snes.png" alt="" />
+      <div class="zoom">
+        <div id="zin">＋</div>
+        <div id="zout">－</div>
+      </div>
+    </div>
+    <script src="./out/labels.js"></script>
+    <script>
+      const data = window.MAPS.world;
+      const phone = document.getElementById('phone');
+      const img = document.getElementById('map');
+      const ZOOMS = [1, 2, 3];
+      let zoom = 1;
+      let ox = 0;
+      let oy = 0;
+      const labelEls = [];
+
+      for (const l of data.labels) {
+        const el = document.createElement('div');
+        el.className = 'label' + (l.kind === 'deck' ? ' deck' : '');
+        el.textContent = l.text;
+        el.dataset.kind = l.kind || 'chapter';
+        el.dataset.x = l.x;
+        el.dataset.y = l.y;
+        phone.append(el);
+        labelEls.push(el);
+      }
+
+      function clamp() {
+        const sw = data.w * zoom;
+        const sh = data.h * zoom;
+        ox = sw <= 375 ? (375 - sw) / 2 : Math.min(0, Math.max(375 - sw, ox));
+        oy = sh <= 812 ? (812 - sh) / 2 : Math.min(0, Math.max(812 - sh, oy));
+      }
+
+      function layout() {
+        clamp();
+        const sw = data.w * zoom;
+        const sh = data.h * zoom;
+        img.style.width = `${sw}px`;
+        img.style.height = `${sh}px`;
+        img.style.left = `${ox}px`;
+        img.style.top = `${oy}px`;
+        for (const el of labelEls) {
+          const x = Number(el.dataset.x);
+          const y = Number(el.dataset.y);
+          el.style.left = `${ox + x * zoom}px`;
+          el.style.top = `${oy + y * zoom}px`;
+          const deck = el.dataset.kind === 'deck';
+          el.style.fontSize = deck ? '13px' : '12px';
+          el.style.lineHeight = deck ? '15px' : '14px';
+          el.style.display = deck || zoom >= 2 ? 'block' : 'none';
+        }
+      }
+
+      function setZoom(z, cx = 187, cy = 406) {
+        const wx = (cx - ox) / zoom;
+        const wy = (cy - oy) / zoom;
+        zoom = z;
+        ox = cx - wx * zoom;
+        oy = cy - wy * zoom;
+        layout();
+      }
+
+      document.getElementById('zin').onclick = () =>
+        setZoom(ZOOMS[Math.min(ZOOMS.length - 1, ZOOMS.indexOf(zoom) + 1)]);
+      document.getElementById('zout').onclick = () =>
+        setZoom(ZOOMS[Math.max(0, ZOOMS.indexOf(zoom) - 1)]);
+
+      phone.addEventListener(
+        'wheel',
+        (e) => {
+          e.preventDefault();
+          const r = phone.getBoundingClientRect();
+          setZoom(
+            e.deltaY < 0
+              ? ZOOMS[Math.min(ZOOMS.length - 1, ZOOMS.indexOf(zoom) + 1)]
+              : ZOOMS[Math.max(0, ZOOMS.indexOf(zoom) - 1)],
+            e.clientX - r.left,
+            e.clientY - r.top,
+          );
+        },
+        { passive: false },
+      );
+
+      let dragging = false;
+      let sx = 0;
+      let sy = 0;
+      phone.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('.zoom')) return;
+        dragging = true;
+        sx = e.clientX - ox;
+        sy = e.clientY - oy;
+        phone.classList.add('dragging');
+      });
+      window.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        ox = e.clientX - sx;
+        oy = e.clientY - sy;
+        layout();
+      });
+      window.addEventListener('pointerup', () => {
+        dragging = false;
+        phone.classList.remove('dragging');
+      });
+
+      layout();
+      window.__setZoom = setZoom;
+      window.__pan = (x, y) => {
+        ox = x;
+        oy = y;
+        layout();
+      };
+    </script>
+  </body>
+</html>

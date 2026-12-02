@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>像素大陆 · 地名版</title>
+    <style>
+      @font-face {
+        font-family: 'FusionPixel';
+        src: url('./assets/FusionPixel.woff2') format('woff2');
+        font-display: block;
+      }
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        display: flex;
+        gap: 30px;
+        padding: 30px 34px 40px;
+        background: #14161c;
+        font-family: 'FusionPixel', 'PingFang SC', sans-serif;
+        -webkit-font-smoothing: none;
+      }
+      .col { display: flex; flex-direction: column; gap: 10px; }
+      .tag { font-size: 13px; color: #8d94a8; }
+      .phone {
+        position: relative;
+        width: 375px;
+        height: 812px;
+        overflow: hidden;
+        background: #16304f;
+        border-radius: 20px;
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+      }
+      .map {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        image-rendering: pixelated;
+      }
+      .deck {
+        position: absolute;
+        top: 14px;
+        left: 12px;
+        padding: 4px 8px;
+        font-size: 12px;
+        line-height: 14px;
+        color: #2b2318;
+        border: 8px solid transparent;
+        border-image: url('./out/window-snes.png') 8 fill stretch;
+        image-rendering: pixelated;
+      }
+      .label {
+        position: absolute;
+        font-size: 12px;
+        line-height: 14px;
+        white-space: nowrap;
+        color: #f7efdc;
+        text-shadow:
+          -1px 0 #17140f, 1px 0 #17140f, 0 -1px #17140f, 0 1px #17140f,
+          1px 1px #17140f, -1px -1px #17140f;
+      }
+      .pin {
+        position: absolute;
+        width: 5px;
+        height: 5px;
+        background: #f7efdc;
+        box-shadow: 0 0 0 1px #17140f;
+      }
+    </style>
+  </head>
+  <body>
+    <script src="./out/labels.js"></script>
+    <script>
+      const ROUTES = [
+        ['auto', '自适应路线'],
+        ['coast', '海岸线'],
+        ['spine', '山脊'],
+      ];
+
+      for (const [key, title] of ROUTES) {
+        const map = window.MAPS[key];
+        if (!map) continue;
+        const col = document.createElement('div');
+        col.className = 'col';
+        const tag = document.createElement('div');
+        tag.className = 'tag';
+        tag.textContent = title;
+
+        const phone = document.createElement('div');
+        phone.className = 'phone';
+
+        const img = document.createElement('img');
+        img.className = 'map';
+        img.src = key === 'auto'
+          ? './out/continent-snes.png'
+          : `./out/continent-${key}-snes.png`;
+        img.style.width = `${map.w * 2}px`;
+        img.style.height = `${map.h * 2}px`;
+
+        const deck = document.createElement('div');
+        deck.className = 'deck';
+        deck.textContent = map.deck;
+
+        phone.append(img, deck);
+
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('width', '375');
+        svg.setAttribute('height', '812');
+        svg.style.cssText = 'position:absolute;left:0;top:0;pointer-events:none';
+
+        for (const l of map.labels) {
+          const px0 = l.tx * 2;
+          const py0 = l.ty * 2;
+          const x0 = Math.max(l.x * 2, Math.min(l.x * 2 + l.text.length * 12, px0));
+          const y0 = Math.max(l.y * 2, Math.min(l.y * 2 + 12, py0));
+          if (Math.hypot(x0 - px0, y0 - py0) > 16) {
+            const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+            line.setAttribute('x1', x0);
+            line.setAttribute('y1', y0);
+            line.setAttribute('x2', px0);
+            line.setAttribute('y2', py0);
+            line.setAttribute('stroke', '#17140f');
+            line.setAttribute('stroke-width', '1');
+            line.setAttribute('stroke-opacity', '0.55');
+            svg.append(line);
+          }
+        }
+        phone.append(svg);
+
+        for (const l of map.labels) {
+          const pin = document.createElement('div');
+          pin.className = 'pin';
+          pin.style.left = `${l.tx * 2 - 2}px`;
+          pin.style.top = `${l.ty * 2 - 5}px`;
+          phone.append(pin);
+        }
+        for (const l of map.labels) {
+          const el = document.createElement('div');
+          el.className = 'label';
+          el.textContent = l.text;
+          el.style.left = `${l.x * 2}px`;
+          el.style.top = `${l.y * 2}px`;
+          phone.append(el);
+        }
+
+        col.append(tag, phone);
+        document.body.append(col);
+      }
+    </script>
+  </body>
+</html>

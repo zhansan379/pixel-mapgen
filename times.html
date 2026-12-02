@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>昼夜</title>
+    <style>
+      @font-face {
+        font-family: 'FusionPixel';
+        src: url('./assets/FusionPixel.woff2') format('woff2');
+        font-display: block;
+      }
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        display: grid;
+        grid-template-columns: repeat(2, 356px);
+        gap: 22px 26px;
+        padding: 26px 30px 40px;
+        background: #14161c;
+        font-family: 'FusionPixel', 'PingFang SC', sans-serif;
+      }
+      .cell { display: flex; flex-direction: column; gap: 8px; }
+      .tag { font-size: 13px; color: #8d94a8; }
+      img { display: block; width: 356px; image-rendering: pixelated; border-radius: 10px; }
+    </style>
+  </head>
+  <body>
+    <div class="cell"><div class="tag">黎明</div><img src="./out/world-snes-dawn.png" /></div>
+    <div class="cell"><div class="tag">白天</div><img src="./out/world-snes-day.png" /></div>
+    <div class="cell"><div class="tag">黄昏</div><img src="./out/world-snes-dusk.png" /></div>
+    <div class="cell"><div class="tag">夜晚</div><img src="./out/world-snes-night.png" /></div>
+  </body>
+</html>

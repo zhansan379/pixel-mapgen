@@ -1,0 +1,22 @@
+{
+  "name": "操作系统",
+  "seed": 20261201,
+  "chapters": [
+    { "name": "进程与线程", "tier": 5 },
+    { "name": "调度算法", "tier": 5 },
+    { "name": "同步与锁", "tier": 4 },
+    { "name": "死锁", "tier": 4 },
+    { "name": "内存管理", "tier": 3 },
+    { "name": "虚拟内存", "tier": 3 },
+    { "name": "分段与分页", "tier": 2 },
+    { "name": "页面置换", "tier": 2 },
+    { "name": "文件系统", "tier": 1 },
+    { "name": "目录与索引", "tier": 1 },
+    { "name": "IO 管理", "tier": 0 },
+    { "name": "设备驱动", "tier": 0 },
+    { "name": "网络协议", "tier": 0 },
+    { "name": "安全与权限", "tier": 0 },
+    { "name": "分布式", "tier": 0 },
+    { "name": "归档与恢复", "tier": 0 }
+  ]
+}
