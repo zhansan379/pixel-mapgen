@@ -69,8 +69,14 @@ function build(params) {
   const lakes = pick(LAKES, params.lakes, 'normal');
   const pack = PACKS.includes(params.pack) ? params.pack : 'normal';
   const chapters = clamp(Math.round(Number(params.chapters) || 16), 4, 16);
+  const mastRaw = Number(params.mast);
+  const mastery =
+    params.mast !== undefined && Number.isFinite(mastRaw) && mastRaw >= 0 && mastRaw <= 5
+      ? Math.round(mastRaw)
+      : null;
+  const scope = typeof params.scope === 'string' ? params.scope : '';
 
-  const key = JSON.stringify([mode, theme, seed, ridges, rivers, lakes, chapters, pack]);
+  const key = JSON.stringify([mode, theme, seed, ridges, rivers, lakes, chapters, pack, mastery, scope]);
   const hit = cache.get(key);
   if (hit) return { ...hit, cached: true };
 
@@ -80,11 +86,20 @@ function build(params) {
     ...LAKES[lakes],
   };
 
+  const scopedDecks =
+    mastery == null
+      ? decks
+      : decks.map((d) =>
+          scope && d.name !== scope
+            ? d
+            : { ...d, chapters: d.chapters.map((c) => ({ ...c, tier: mastery })) },
+        );
+
   const started = Date.now();
   const map =
     mode === 'world'
-      ? generateWorld({ seed, theme, decks, options, pack, allLabels: true })
-      : generateContinent({ seed, theme, chapters, options, allLabels: true });
+      ? generateWorld({ seed, theme, decks: scopedDecks, options, pack, allLabels: true })
+      : generateContinent({ seed, theme, chapters, options, allLabels: true, mastery });
 
   const png = encodePNG(map.w, map.h, map.rgba).toString('base64');
   const regions = encodeOwners(map.w, map.h, map.owner).toString('base64');

@@ -329,12 +329,72 @@
         font-size: 11.5px;
       }
 
+      .mast-row {
+        display: flex;
+        gap: 8px;
+      }
+      .mast-row select {
+        flex: 1;
+        height: 30px;
+        padding: 0 8px;
+        border: 1px solid var(--line);
+        background: #0d1017;
+        color: var(--text);
+        font: 12px/1.4 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      }
+      .mast-row select:focus-visible {
+        outline: 1px solid var(--lime);
+        outline-offset: 2px;
+      }
+      .mast-range {
+        -webkit-appearance: none;
+        appearance: none;
+        display: block;
+        width: 100%;
+        height: 8px;
+        margin: 10px 0 0;
+        border: 1px solid #2c3442;
+        background: linear-gradient(90deg, #3c4658 0%, #6d7d95 100%);
+        cursor: pointer;
+      }
+      .mast-range:disabled {
+        opacity: 0.35;
+        cursor: default;
+      }
+      .mast-range::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 14px;
+        height: 20px;
+        margin-top: -7px;
+        border: 2px solid #0a0d12;
+        background: var(--lime);
+        box-shadow: 0 0 0 1px #000;
+      }
+      .mast-range::-moz-range-thumb {
+        width: 12px;
+        height: 18px;
+        border: 2px solid #0a0d12;
+        border-radius: 0;
+        background: var(--lime);
+        box-shadow: 0 0 0 1px #000;
+      }
+      .ticks6 {
+        display: flex;
+        justify-content: space-between;
+        margin-top: 8px;
+        font-size: 11px;
+        color: #616a7c;
+      }
+      .ticks6 .on {
+        color: var(--lime);
+      }
+
       .time-card {
         padding: 13px 12px 10px;
         background: #0d1118;
         border: 1px solid var(--line);
-      }
-      .time-card .glabel {
+      }      .time-card .glabel {
         margin-bottom: 12px;
       }
       .time-card input[type='range'] {
@@ -492,6 +552,20 @@
         </div>
 
         <div class="group">
+          <div class="glabel"><span>掌握度</span><output id="mastName">原样</output></div>
+          <div class="mast-row">
+            <select id="mastScope">
+              <option value="original">原样</option>
+              <option value="all">全部章节</option>
+            </select>
+          </div>
+          <input type="range" id="mastery" class="mast-range" min="0" max="5" step="1" value="3" disabled />
+          <div class="ticks6" id="mastTicks">
+            <span>未</span><span>旗</span><span>营</span><span>村</span><span>镇</span><span>城</span>
+          </div>
+        </div>
+
+        <div class="group">
           <div class="time-card">
             <div class="glabel"><span>时间</span><output id="clock">12:00 · 白天</output></div>
             <input type="range" id="time" min="0" max="3" step="0.01" value="1" />
@@ -568,6 +642,10 @@
       const seedValEl = $('#seedVal');
       const chapterGroup = $('#chapterGroup');
       const packGroup = $('#packGroup');
+      const mastScopeEl = $('#mastScope');
+      const masteryEl = $('#mastery');
+      const mastNameEl = $('#mastName');
+      const mastTicks = Array.from($('#mastTicks').children);
 
       const viewCtx = view.getContext('2d');
       const tintCanvas = document.createElement('canvas');
@@ -585,6 +663,8 @@
         lakes: 'normal',
         chapters: 16,
         pack: 'normal',
+        mastScope: 'original',
+        mast: 3,
         seed: 20261201,
         t: 1,
         zoom: 2,
@@ -641,6 +721,10 @@
           seed: String(state.seed),
           pack: state.pack,
         });
+        if (state.mastScope !== 'original') {
+          query.set('mast', String(state.mast));
+          if (state.mastScope !== 'all') query.set('scope', state.mastScope);
+        }
 
         try {
           const res = await fetch(`/api/map?${query}`);
@@ -684,6 +768,7 @@
 
           statEl.textContent = `${data.w} × ${data.h}`;
           buildLabels();
+          rebuildScopes();
           if (pendingFit) {
             pendingFit = false;
             fit();
@@ -817,60 +902,61 @@
         }
       }
 
+      const MAST_NAMES = ['未学习', '旗', '营地', '村落', '城镇', '城堡'];
+      let mastTimer = 0;
+
+      function rebuildScopes() {
+        const deckNames =
+          map && map.mode === 'world'
+            ? [...new Set(map.labels.filter((l) => l.kind === 'deck').map((l) => l.text))]
+            : [];
+        const options = [
+          ['original', '原样'],
+          ['all', '全部章节'],
+          ...deckNames.map((n) => [n, n]),
+        ];
+        if (!options.some(([v]) => v === state.mastScope)) state.mastScope = 'original';
+
+        mastScopeEl.innerHTML = '';
+        for (const [value, text] of options) {
+          const opt = document.createElement('option');
+          opt.value = value;
+          opt.textContent = text;
+          mastScopeEl.append(opt);
+        }
+        mastScopeEl.value = state.mastScope;
+        updateMastUI();
+      }
+
+      function updateMastUI() {
+        const original = state.mastScope === 'original';
+        masteryEl.disabled = original;
+        mastNameEl.textContent = original ? '原样' : MAST_NAMES[state.mast];
+        mastTicks.forEach((el, i) => el.classList.toggle('on', !original && i === state.mast));
+        masteryEl.value = String(state.mast);
+      }
+
+      function scheduleMastLoad() {
+        clearTimeout(mastTimer);
+        mastTimer = setTimeout(() => {
+          mastTimer = 0;
+          load();
+        }, 180);
+      }
+
       function buildRegionMask(ids) {
         if (!ownerGrid || !map) return;
         const w = map.w;
         const h = map.h;
         const frame = new ImageData(w, h);
         const d = frame.data;
+        const multi = ids.size > 1;
         const keep = new Uint8Array(w * h);
 
-        if (ids.size === 1) {
-          // 单章节：只框和种子相连的最大的那块陆地。
-          // 离岸小岛礁虽然在数据上仍归这一章，但不跟着画边框，避免“一章三座岛”。
-          const region = ids.values().next().value;
-          const seen = new Uint8Array(w * h);
-          const stack = [];
-          let best = null;
-          let bestLen = 0;
-
-          for (let i = 0; i < w * h; i += 1) {
-            if (seen[i] || ownerGrid[i] !== region) continue;
-            const comp = [];
-            seen[i] = 1;
-            stack.push(i);
-            while (stack.length) {
-              const cur = stack.pop();
-              comp.push(cur);
-              const cx = cur % w;
-              const cy = (cur / w) | 0;
-              for (let dy = -1; dy <= 1; dy += 1) {
-                for (let dx = -1; dx <= 1; dx += 1) {
-                  if (!dx && !dy) continue;
-                  const nx = cx + dx;
-                  const ny = cy + dy;
-                  if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-                  const j = ny * w + nx;
-                  if (seen[j] || ownerGrid[j] !== region) continue;
-                  seen[j] = 1;
-                  stack.push(j);
-                }
-              }
-            }
-            if (comp.length > bestLen) {
-              bestLen = comp.length;
-              best = comp;
-            }
-          }
-          if (best) for (const i of best) keep[i] = 1;
-        } else {
-          // 技能系牌匾：整座岛的所有章节领地 + 离岸小岛一起框
-          for (let i = 0; i < w * h; i += 1) {
-            if (ids.has(ownerGrid[i])) keep[i] = 1;
-          }
+        // 允许一个章节有多座岛：该 region 的所有连通块都保留，不做最大连通块过滤
+        for (let i = 0; i < w * h; i += 1) {
+          if (ids.has(ownerGrid[i])) keep[i] = 1;
         }
-
-        const multi = ids.size > 1;
 
         for (let y = 0; y < h; y += 1) {
           for (let x = 0; x < w; x += 1) {
@@ -1026,11 +1112,29 @@
           if (param === 'mode') {
             chapterGroup.hidden = raw !== 'continent';
             packGroup.hidden = raw === 'continent';
+            state.mastScope = 'original';
+            updateMastUI();
             pendingFit = true;
           }
           if (param === 'pack') pendingFit = true;
           load();
         });
+      });
+
+      mastScopeEl.addEventListener('change', () => {
+        state.mastScope = mastScopeEl.value;
+        updateMastUI();
+        load();
+      });
+
+      masteryEl.addEventListener('input', () => {
+        state.mast = Number(masteryEl.value);
+        updateMastUI();
+        scheduleMastLoad();
+      });
+
+      masteryEl.addEventListener('change', () => {
+        if (state.mastScope !== 'original') load();
       });
 
       $('#reroll').addEventListener('click', () => {
@@ -1118,6 +1222,7 @@
       });
 
       updateClock();
+      updateMastUI();
       load();
     </script>
   </body>

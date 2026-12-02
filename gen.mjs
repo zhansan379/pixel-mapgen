@@ -157,11 +157,14 @@ const fogged = new Uint8Array(MAXW * MAXH);
 const occupied = new Uint8Array(MAXW * MAXH);
 const height = new Float32Array(MAXW * MAXH);
 const mount = new Float32Array(MAXW * MAXH);
+const peak = new Float32Array(MAXW * MAXH);
+const peaks = [];
 const moist = new Float32Array(MAXW * MAXH);
 const lake = new Uint8Array(MAXW * MAXH);
 const fillLevel = new Float32Array(MAXW * MAXH);
 const coastDist = new Float32Array(MAXW * MAXH);
 const owner = new Uint16Array(MAXW * MAXH);
+const buildingRects = [];
 const lamps = [];
 
 function px(x, y, c) {
@@ -226,6 +229,8 @@ function buildTerrain(seed) {
 function buildMountains(seed) {
   const inlandMask = Float32Array.from(mount.subarray(0, W * H));
   mount.fill(0);
+  peak.fill(0);
+  peaks.length = 0;
   const landCells = [];
   for (let y = 0; y < H; y += 2) {
     for (let x = 0; x < W; x += 2) {
@@ -258,11 +263,28 @@ function buildMountains(seed) {
     }
   };
 
-  const spine = (a, b, radius, wob, sd) => {
+  const stampPeak = (x, y, r, power) => {
+    const ri = Math.ceil(r);
+    for (let dy = -ri; dy <= ri; dy += 1) {
+      for (let dx = -ri; dx <= ri; dx += 1) {
+        const d = Math.hypot(dx, dy);
+        if (d > r) continue;
+        const nx = Math.round(x + dx);
+        const ny = Math.round(y + dy);
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+        const v = Math.pow(Math.max(0, 1 - d / r), 1.15) * power;
+        const k = ny * W + nx;
+        if (v > peak[k]) peak[k] = v;
+      }
+    }
+  };
+
+  const spine = (a, b, radius, wob, sd, peakT = null) => {
     const dist = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
     const steps = Math.max(10, Math.round(dist * 1.6));
     const nx = -(b[1] - a[1]) / dist;
     const ny = (b[0] - a[0]) / dist;
+    let peakDone = false;
     for (let i = 0; i <= steps; i += 1) {
       const t = i / steps;
       const w =
@@ -272,6 +294,13 @@ function buildMountains(seed) {
       const y = a[1] + (b[1] - a[1]) * t + ny * w;
       const taper = Math.min(1, Math.min(t, 1 - t) * 7);
       stamp(x, y, radius * (0.3 + 0.7 * taper));
+
+      if (peakT != null && !peakDone && t >= peakT) {
+        peakDone = true;
+        const pr = Math.max(3, radius * 0.7);
+        stampPeak(x, y, pr, 1);
+        peaks.push({ x: Math.round(x), y: Math.round(y), r: pr });
+      }
     }
   };
 
@@ -284,7 +313,8 @@ function buildMountains(seed) {
     const b = a ? pick(W * 0.45, a, k * 13 + 5) : null;
     if (!a || !b) continue;
     const radius = (W >= 176 ? 5.5 : 3.4) + hash2(k, seed, 5) * 2.2;
-    spine(a, b, radius, 4 + hash2(k, seed, 6) * 5, k + 1);
+    const peakT = 0.3 + hash2(k, seed, 7) * 0.38;
+    spine(a, b, radius, 4 + hash2(k, seed, 6) * 5, k + 1, peakT);
 
     const branches = W >= 176 ? 1 + (k % 2) : 1;
     for (let j = 0; j < branches; j += 1) {
@@ -302,9 +332,12 @@ function buildMountains(seed) {
     const inl = inlandMask[i] ?? 0;
     if (inl < 0.12) {
       mount[i] = 0;
+      peak[i] = 0;
       continue;
     }
-    mount[i] = Math.min(1, mount[i] * (0.55 + 0.45 * inl));
+    const k = 0.55 + 0.45 * inl;
+    mount[i] = Math.min(1, mount[i] * k);
+    peak[i] = Math.min(1, peak[i] * k);
   }
 }
 
@@ -335,6 +368,7 @@ function paintTerrain(seed, maxV) {
 
       const e = Math.min(1, v / maxV);
       const mt = mount[i];
+      const pk = peak[i];
       // 湿润度：噪声 + 离海越近越湿；沙漠由干湿决定，而不是单纯纬度
       const m = Math.min(
         1,
@@ -360,21 +394,31 @@ function paintTerrain(seed, maxV) {
         continue;
       }
 
-      // 山：只出现在山脊带上
-      if (mt > 0.34) {
+      // 山：主峰雪顶 / 山脊岩带 / 山麓丘陵，三层用不同阈值和颜色
+      if (mt > 0.34 || pk > 0.2) {
         const r = hash2(x, y, seed + 23);
-        const snowLine = lat < 0.2 ? 0.9 : 0.96;
-        if (mt > snowLine && r > 0.55) {
-          idx[i] = C.SNOW;
+        const cold = lat < 0.35;
+        const snowLine = cold ? 0.24 : 0.42;
+        if (pk > snowLine) {
+          // 主峰：大面积雪顶，边缘掺一点亮岩，避免一整块死白
+          idx[i] = r > 0.84 ? C.ROCK_L : C.SNOW;
+        } else if (pk > 0.1) {
+          // 雪线附近：岩石和残雪混杂
+          idx[i] = r > 0.86 ? C.SNOW : r > 0.45 ? C.ROCK_L : C.ROCK;
         } else {
-          idx[i] = r > 0.93 ? C.ROCK_L : r < 0.55 ? C.ROCK_D : C.ROCK;
+          // 山脊：偏暗的岩带，亮岩只做零星高光
+          idx[i] = r > 0.94 ? C.ROCK_L : r < 0.72 ? C.ROCK_D : C.ROCK;
         }
         continue;
       }
 
-      if (mt > 0.16) {
-        idx[i] = hash2(x, y, seed + 29) > 0.6 ? C.HILL_D : C.HILL;
-        continue;
+      // 山麓：丘陵向草地做 Bayer 抖动过渡
+      if (mt > 0.1) {
+        const mix = Math.min(1, (mt - 0.1) / 0.26);
+        if (dith < mix * 0.9 + 0.05) {
+          idx[i] = hash2(x, y, seed + 29) > 0.6 ? C.HILL_D : C.HILL;
+          continue;
+        }
       }
 
       if (e < 0.72) {
@@ -393,10 +437,13 @@ function paintTerrain(seed, maxV) {
           // 稀树草原
           idx[i] = hash2(x, y, seed + 11) > 0.62 ? C.SAND_D : C.GRASS_D;
         } else if (m > 0.66 && lat > 0.72) {
-          // 热带雨林
-          idx[i] = C.JUNGLE;
+          // 热带雨林：加一层深浅叶簇
+          const rj = hash2(x, y, seed + 57);
+          idx[i] = rj > 0.82 ? C.FOREST : rj < 0.12 ? C.TREE_L : C.JUNGLE;
         } else if (m > 0.58) {
-          idx[i] = C.FOREST;
+          // 森林：深浅叶簇，避免一大块纯色
+          const rf = hash2(x, y, seed + 57);
+          idx[i] = rf > 0.92 ? C.TREE : rf < 0.08 ? C.TREE_L : C.FOREST;
         } else {
           const r = hash2(x, y, seed + 17);
           idx[i] = r > 0.95 ? C.GRASS_L : r < 0.05 ? C.GRASS_D : C.GRASS;
@@ -674,30 +721,60 @@ function connectLakes(seed) {
 
 // ---------------------------------------------------------------- 植被 / 山
 function drawTree(x, y) {
-  px(x, y - 3, C.TREE);
-  px(x - 1, y - 2, C.TREE_L);
-  px(x, y - 2, C.TREE_L);
-  px(x + 1, y - 2, C.TREE);
-  px(x - 1, y - 1, C.TREE);
-  px(x, y - 1, C.TREE_L);
-  px(x + 1, y - 1, C.TREE);
-  px(x, y, C.TREE);
-  px(x, y + 1, C.WOOD_D);
+  // 7×8，带明暗层次；比房屋小一圈
+  px(x, y, C.WOOD_D);
+  px(x, y - 1, C.WOOD_D);
+  px(x, y - 8, C.TREE);
+  for (let dx = -1; dx <= 1; dx += 1) px(x + dx, y - 7, dx === 0 ? C.TREE_L : C.TREE);
+  for (let dx = -2; dx <= 2; dx += 1) px(x + dx, y - 6, dx === 0 ? C.TREE_L : C.TREE);
+  for (let dx = -3; dx <= 3; dx += 1) {
+    const c = dx <= -2 ? C.TREE : dx <= 0 ? C.TREE_L : C.TREE;
+    px(x + dx, y - 5, c);
+  }
+  for (let dx = -3; dx <= 3; dx += 1) {
+    const c = dx <= 0 ? C.TREE_L : C.TREE;
+    px(x + dx, y - 4, c);
+  }
+  for (let dx = -2; dx <= 2; dx += 1) px(x + dx, y - 3, dx <= 0 ? C.TREE : C.FOREST);
+  for (let dx = -1; dx <= 1; dx += 1) px(x + dx, y - 2, C.FOREST);
 }
 
 function drawMountain(x, y, size, snow) {
-  const top = snow ? C.SNOW : C.ROCK_L;
-  const rows = size === 2 ? [1, 3, 5, 7, 9, 9] : size === 1 ? [1, 3, 5, 7] : [1, 3, 5];
+  const rows =
+    size === 3
+      ? [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 21]
+      : size === 2
+        ? [1, 3, 5, 7, 9, 11, 13, 15, 15]
+        : size === 1
+          ? [1, 3, 5, 7, 9, 11, 13, 13]
+          : [1, 3, 5, 7, 7];
+  const snowRows = size === 3 ? 4 : size === 2 ? 2 : size === 1 ? 1 : 0;
+  const lean = size >= 2 && hash2(x, y, 11) > 0.5 ? 1 : 0;
+  const split = lean ? 1 : -1;
   const base = y - (rows.length - 1);
+
   for (let k = 0; k < rows.length; k += 1) {
     const half = rows[k] >> 1;
+    const notchL = k > 2 && hash2(x, k, 13) > 0.72 ? 1 : 0;
+    const notchR = k > 3 && hash2(x, k, 17) > 0.78 ? 1 : 0;
+    const left = Math.max(0, half + (k > 1 && !lean ? 1 : 0) - notchL);
+    const right = Math.max(0, half + (k > 1 && lean ? 1 : 0) - notchR);
     const yy = base + k;
-    for (let dx = -half; dx <= half; dx += 1) {
+    for (let dx = -left; dx <= right; dx += 1) {
       let c = C.ROCK;
-      if (k <= 1) c = top;
-      else if (dx <= -1) c = C.ROCK_L;
-      else if (dx >= 2) c = C.ROCK_D;
-      if (dx === 0 && k > 1) c = C.ROCK_L;
+      if (dx === -left || dx === right) {
+        c = C.ROCK_D;
+      } else if (k <= snowRows) {
+        // 雪帽底边打散，不切齐
+        const ragged = k === snowRows && hash2(x + dx, yy, 77) > 0.5;
+        c = ragged ? C.ROCK_L : snow ? C.SNOW : C.ROCK_L;
+      } else {
+        // 左亮右暗的山体 + 岩面颗粒
+        const speck = hash2(x + dx, yy, 5);
+        if (dx < split) c = speck > 0.86 ? C.ROCK : C.ROCK_L;
+        else c = speck < 0.14 ? C.ROCK_L : C.ROCK_D;
+        if (dx === split) c = C.ROCK;
+      }
       px(x + dx, yy, c);
     }
   }
@@ -706,35 +783,59 @@ function drawMountain(x, y, size, snow) {
 }
 
 function scatter(seed, maxV) {
-  for (let y = 6; y < H - 2; y += 1) {
-    for (let x = 3; x < W - 3; x += 1) {
+  const blocked = new Uint8Array(W * H);
+  const MW = [7, 13, 15, 21];
+  const MH = [5, 8, 9, 12];
+  const block = (cx, cy, halfW, up, down) => {
+    for (let y = cy - up; y <= cy + down; y += 1) {
+      for (let x = cx - halfW; x <= cx + halfW; x += 1) {
+        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+        blocked[y * W + x] = 1;
+      }
+    }
+  };
+
+  // 主峰：在真正的山顶位置放一座带雪帽的大山，保证每座岛有明确的主峰
+  for (const p of peaks) {
+    if (p.x < 12 || p.x >= W - 12 || p.y < 14 || p.y >= H - 2) continue;
+    if (!isLand(p.x, p.y)) continue;
+    if (peak[p.y * W + p.x] < 0.2) continue;
+    if (occupied[p.y * W + p.x] || blocked[p.y * W + p.x]) continue;
+    drawMountain(p.x, p.y, 3, true);
+    block(p.x, p.y, 11, 12, 2);
+  }
+
+  for (let y = 8; y < H - 2; y += 1) {
+    for (let x = 5; x < W - 5; x += 1) {
       const i = y * W + x;
-      if (occupied[i]) continue;
+      if (occupied[i] || blocked[i]) continue;
       if (!isLand(x, y)) continue;
-      if (mount[i] < 0.22) continue;
+      if (mount[i] < 0.18) continue;
+      if (peak[i] > 0.3) continue;
       const r = hash2(x, y, seed + 67);
-      if (r > 0.12) continue;
+      if (r > 0.06) continue;
       let clear = true;
-      for (let dy = -5; dy <= 2 && clear; dy += 1) {
-        for (let dx = -5; dx <= 5; dx += 1) {
+      for (let dy = -3; dy <= 2 && clear; dy += 1) {
+        for (let dx = -3; dx <= 3; dx += 1) {
           if (occupied[(y + dy) * W + (x + dx)]) clear = false;
         }
       }
       if (!clear) continue;
-      const size = mount[i] > 0.82 ? 2 : mount[i] > 0.5 ? 1 : 0;
-      drawMountain(x, y, size, mount[i] > 0.72 && hash2(x, y, seed + 71) > 0.45);
+      const size = mount[i] > 0.58 ? 2 : mount[i] > 0.34 ? 1 : 0;
+      drawMountain(x, y, size, false);
+      block(x, y, MW[size] >> 1, MH[size] - 1, 2);
     }
   }
 
-  for (let y = 2; y < H - 2; y += 1) {
-    for (let x = 1; x < W - 1; x += 1) {
+  for (let y = 9; y < H - 2; y += 1) {
+    for (let x = 4; x < W - 4; x += 1) {
       const i = y * W + x;
-      if (occupied[i]) continue;
+      if (occupied[i] || blocked[i]) continue;
       const c = idx[i];
       const r = hash2(x, y, seed + 61);
-      if (c === C.FOREST && r > 0.55) {
+      if (c === C.FOREST && r > 0.68) {
         drawTree(x, y);
-      } else if (c === C.GRASS && r > 0.988) {
+      } else if (c === C.GRASS && r > 0.994) {
         drawTree(x, y);
       }
     }
@@ -821,7 +922,7 @@ function placeAuto(count, seed, maxV) {
 
 function placePoints(pts, maxV) {
   const chosen = [];
-  const find = (tx, ty, minGap, maxE) => {
+  const find = (tx, ty, minGap, maxE, margin = 0) => {
     for (let r = 0; r <= 30; r += 2) {
       for (let dy = -r; dy <= r; dy += 2) {
         for (let dx = -r; dx <= r; dx += 2) {
@@ -834,6 +935,19 @@ function placePoints(pts, maxV) {
           if (mount[y * W + x] > 0.35) continue;
           if (chosen.some((c) => Math.hypot(c.x - x, c.y - y) < minGap)) continue;
           if (occupied[y * W + x]) continue;
+          if (margin > 0) {
+            let clear = true;
+            for (const [mx, my] of [
+              [-margin, 0], [margin, 0], [0, margin], [0, -margin],
+              [-margin, -margin], [margin, -margin],
+            ]) {
+              if (!isLand(x + mx, y + my)) {
+                clear = false;
+                break;
+              }
+            }
+            if (!clear) continue;
+          }
           return { x, y };
         }
       }
@@ -843,9 +957,9 @@ function placePoints(pts, maxV) {
 
   for (const [tx, ty] of pts) {
     const best =
-      find(tx, ty, 12, 0.5) ??
-      find(tx, ty, 8, 0.62) ??
-      find(tx, ty, 0, 0.72) ??
+      find(tx, ty, 20, 0.5, 5) ??
+      find(tx, ty, 16, 0.62, 3) ??
+      find(tx, ty, 12, 0.72, 0) ??
       (() => {
         for (let r = 0; r <= 44; r += 1) {
           for (let dy = -r; dy <= r; dy += 1) {
@@ -932,59 +1046,189 @@ function drawTent(x, y) {
   px(x, y - 1, C.WOOD_D);
 }
 
-function drawHouse(x, y, big = false) {
-  const w = big ? 7 : 5;
-  const h = big ? 4 : 3;
+function roofPair(style) {
+  if (style === 1) return [C.WOOD, C.WOOD_D];
+  if (style === 2) return [C.ROCK, C.ROCK_D];
+  return [C.ROOF, C.ROOF_D];
+}
+
+function drawHouse(x, y, big = false, style = 0) {
+  const w = big ? 9 : 7;
+  const h = big ? 5 : 4;
+  const [roof, roofD] = roofPair(style);
+  // 墙体
   rect(x, y, w, h, C.WALL);
   rect(x, y + h - 1, w, 1, C.WALL_D);
+  for (let i = 1; i < h - 1; i += 1) px(x + w - 1, y + i, C.WALL_D);
+  // 屋檐 + 屋顶
   rect(x - 1, y - 1, w + 2, 1, C.INK);
-  rect(x + 1, y - 2, w - 2, 1, C.ROOF);
-  rect(x + 2, y - 3, w - 4, 1, C.ROOF_D);
-  px(x + (w >> 1), y + h - 1, C.WOOD_D);
+  rect(x, y - 2, w, 1, roof);
+  rect(x + 1, y - 3, w - 2, 1, roof);
+  rect(x + 2, y - 4, w - 4, 1, roofD);
+  // 烟囱
+  px(x + w - 2, y - 4, C.WOOD_D);
+  px(x + w - 2, y - 3, C.WOOD_D);
+  // 门
+  const doorX = x + (w >> 1) - 1;
+  rect(doorX, y + h - 2, 2, 2, C.WOOD_D);
+  px(doorX, y + h - 1, C.INK);
+  // 窗
   px(x + 1, y + 1, C.INK);
-  if (big) px(x + w - 2, y + 1, C.INK);
+  if (big) px(x + w - 3, y + 1, C.INK);
+  // 地脚阴影
+  rect(x, y + h, w, 1, C.INK);
+}
+
+/** 两层小楼 9×12 */
+function drawTownhouse(x, y, style = 0) {
+  const [roof, roofD] = roofPair(style);
+  rect(x, y, 7, 7, C.WALL);
+  rect(x, y + 6, 7, 1, C.WALL_D);
+  for (let i = 1; i < 6; i += 1) px(x + 6, y + i, C.WALL_D);
+  rect(x - 1, y - 1, 9, 1, C.INK);
+  rect(x, y - 2, 7, 1, roof);
+  rect(x + 1, y - 3, 5, 1, roof);
+  rect(x + 2, y - 4, 3, 1, roofD);
+  px(x + 4, y - 4, C.WOOD_D);
+  px(x + 1, y + 2, C.INK);
+  px(x + 4, y + 2, C.INK);
+  px(x + 1, y + 4, C.INK);
+  px(x + 4, y + 4, C.INK);
+  rect(x + 2, y + 5, 2, 2, C.WOOD_D);
+  px(x + 2, y + 5, C.INK);
+}
+
+/** 带遮阳篷的小店 8×8 */
+function drawShop(x, y, style = 0) {
+  const [roof, roofD] = roofPair(style);
+  rect(x, y, 6, 4, C.WALL);
+  rect(x, y + 3, 6, 1, C.WALL_D);
+  rect(x - 1, y - 1, 8, 1, C.INK);
+  for (let i = 0; i < 8; i += 1) px(x - 1 + i, y - 2, i % 2 ? roof : roofD);
+  px(x + 4, y - 1, C.INK);
+  rect(x + 1, y + 2, 2, 2, C.WOOD_D);
+  px(x + 4, y + 1, C.INK);
+  px(x + 5, y + 2, C.WOOD);
+  px(x - 1, y + 3, C.WOOD_D);
+}
+
+/** 礼拜堂 9×18 */
+function drawChapel(x, y, style = 0) {
+  const [roof, roofD] = roofPair(style);
+  rect(x, y, 7, 6, C.WALL);
+  rect(x, y + 5, 7, 1, C.WALL_D);
+  rect(x - 1, y - 1, 9, 1, C.INK);
+  rect(x, y - 2, 7, 1, roof);
+  rect(x + 1, y - 3, 5, 1, roof);
+  rect(x + 2, y - 4, 3, 1, roofD);
+  // 塔楼
+  rect(x + 2, y - 9, 3, 9, C.WALL);
+  rect(x + 2, y - 9, 3, 1, C.INK);
+  px(x + 3, y - 7, C.INK);
+  rect(x + 1, y - 11, 5, 2, roof);
+  px(x + 3, y - 12, roofD);
+  // 十字架
+  px(x + 3, y - 14, C.WOOD_D);
+  px(x + 2, y - 13, C.WOOD_D);
+  px(x + 3, y - 13, C.WOOD_D);
+  px(x + 4, y - 13, C.WOOD_D);
+  // 门
+  rect(x + 2, y + 2, 3, 3, C.WOOD_D);
+  px(x + 3, y + 4, C.INK);
+}
+
+/** 石制瞭望塔 7×16 */
+function drawTower(x, y) {
+  rect(x, y, 5, 10, C.ROCK);
+  for (let j = 0; j < 10; j += 2) {
+    for (let i = (j >> 1) % 2; i < 5; i += 2) px(x + i, y + j, C.ROCK_D);
+  }
+  rect(x - 1, y - 1, 7, 1, C.ROCK_D);
+  for (let i = -1; i <= 5; i += 2) px(x + i, y - 2, C.ROCK_L);
+  px(x + 2, y + 3, C.INK);
+  rect(x + 2, y + 8, 1, 2, C.WOOD_D);
+  px(x + 2, y - 5, C.WOOD_D);
+  px(x + 3, y - 5, C.FLAG);
+  px(x + 4, y - 5, C.FLAG);
+  px(x + 3, y - 4, C.FLAG);
+}
+
+/** 风车 11×14 */
+function drawWindmill(x, y, style = 0) {
+  const [roof, roofD] = roofPair(style);
+  rect(x, y, 5, 7, C.WALL);
+  rect(x, y + 6, 5, 1, C.WALL_D);
+  rect(x - 1, y - 1, 7, 1, C.INK);
+  rect(x, y - 2, 5, 1, roof);
+  rect(x + 1, y - 3, 3, 1, roofD);
+  // 叶轮
+  rect(x - 4, y - 2, 9, 1, C.WOOD);
+  rect(x, y - 6, 1, 9, C.WOOD);
+  px(x - 4, y - 2, C.WALL);
+  px(x + 4, y - 2, C.WALL);
+  px(x, y - 6, C.WALL);
+  px(x, y + 2, C.WALL);
+  px(x + 2, y - 1, C.INK);
+  rect(x + 2, y + 4, 1, 3, C.WOOD_D);
+}
+
+/** 谷仓 11×10 */
+function drawBarn(x, y) {
+  rect(x, y, 9, 5, C.WOOD);
+  rect(x, y + 4, 9, 1, C.WOOD_D);
+  rect(x - 1, y - 1, 11, 1, C.INK);
+  rect(x, y - 2, 9, 1, C.ROOF_D);
+  rect(x + 1, y - 3, 7, 1, C.ROOF);
+  rect(x + 2, y - 4, 5, 1, C.ROOF_D);
+  rect(x + 3, y + 1, 3, 4, C.WOOD_D);
+  px(x + 4, y + 1, C.INK);
+  px(x + 3, y + 3, C.ROOF_D);
+  px(x + 5, y + 3, C.ROOF_D);
+  px(x + 4, y - 2, C.INK);
+}
+
+/** 集市摊位 7×6 */
+function drawStall(x, y) {
+  for (let i = 0; i < 7; i += 1) px(x + i, y - 2, i % 2 ? C.ROOF : C.WALL);
+  px(x, y + 3, C.WOOD_D);
+  px(x + 6, y + 3, C.WOOD_D);
+  px(x + 1, y + 2, C.WOOD);
+  px(x + 4, y + 2, C.WOOD);
+  px(x + 3, y + 3, C.INK);
 }
 
 function drawCastle(x, y) {
-  // 主体
-  rect(x - 5, y - 8, 11, 8, C.WALL);
-  for (let j = 0; j < 8; j += 2) {
-    for (let i = (j >> 1) % 2; i < 11; i += 2) px(x - 5 + i, y - 8 + j, C.WALL_D);
+  // 主体 9×7
+  rect(x - 4, y - 7, 9, 7, C.WALL);
+  for (let j = 0; j < 7; j += 2) {
+    for (let i = (j >> 1) % 2; i < 9; i += 2) px(x - 4 + i, y - 7 + j, C.WALL_D);
   }
-  // 描边
-  rect(x - 5, y - 8, 11, 1, C.INK);
-  rect(x - 5, y, 11, 1, C.INK);
-  rect(x - 6, y - 8, 1, 9, C.INK);
+  for (let i = 0; i < 9; i += 2) px(x - 4 + i, y - 8, C.WALL);
+  rect(x - 5, y - 8, 1, 9, C.INK);
   rect(x + 5, y - 8, 1, 9, C.INK);
-  for (let i = 0; i < 11; i += 2) px(x - 5 + i, y - 9, C.WALL);
+  rect(x - 4, y, 9, 1, C.INK);
   // 侧塔
-  rect(x - 7, y - 13, 4, 6, C.WALL);
-  rect(x + 4, y - 13, 4, 6, C.WALL);
-  rect(x - 7, y - 13, 4, 1, C.INK);
-  rect(x + 4, y - 13, 4, 1, C.INK);
-  px(x - 6, y - 10, C.INK);
+  rect(x - 6, y - 12, 3, 5, C.WALL);
+  rect(x + 4, y - 12, 3, 5, C.WALL);
+  rect(x - 6, y - 12, 3, 1, C.INK);
+  rect(x + 4, y - 12, 3, 1, C.INK);
+  px(x - 5, y - 10, C.INK);
   px(x + 5, y - 10, C.INK);
-  px(x - 6, y - 7, C.INK);
-  px(x + 5, y - 7, C.INK);
   // 塔顶
-  rect(x - 7, y - 15, 5, 2, C.ROOF);
-  rect(x + 3, y - 15, 5, 2, C.ROOF);
-  rect(x - 6, y - 16, 3, 1, C.ROOF_D);
-  rect(x + 4, y - 16, 3, 1, C.ROOF_D);
-  // 门
-  rect(x - 1, y - 4, 3, 4, C.WOOD_D);
-  px(x - 1, y - 5, C.WOOD_D);
-  px(x + 1, y - 5, C.WOOD_D);
-  px(x, y - 2, C.INK);
-  // 窗
-  px(x - 3, y - 6, C.INK);
-  px(x + 3, y - 6, C.INK);
+  rect(x - 7, y - 14, 4, 2, C.ROOF);
+  rect(x + 3, y - 14, 4, 2, C.ROOF);
+  rect(x - 6, y - 15, 3, 1, C.ROOF_D);
+  rect(x + 4, y - 15, 3, 1, C.ROOF_D);
+  // 门和窗
+  rect(x - 1, y - 3, 3, 3, C.WOOD_D);
+  px(x, y - 1, C.INK);
+  px(x - 3, y - 5, C.INK);
+  px(x + 3, y - 5, C.INK);
   // 旗
-  px(x, y - 19, C.WOOD_D);
-  px(x, y - 20, C.WOOD_D);
-  px(x + 1, y - 20, C.FLAG);
-  px(x + 2, y - 20, C.FLAG);
-  px(x + 1, y - 19, C.FLAG);
+  px(x, y - 17, C.WOOD_D);
+  px(x + 1, y - 17, C.FLAG);
+  px(x + 2, y - 17, C.FLAG);
+  px(x + 1, y - 16, C.FLAG);
 }
 
 function drawWell(x, y) {
@@ -993,23 +1237,110 @@ function drawWell(x, y) {
   px(x, y - 1, C.DEEP);
 }
 
+function drawHut(x, y) {
+  rect(x, y, 4, 3, C.WALL);
+  rect(x, y + 2, 4, 1, C.WALL_D);
+  rect(x - 1, y - 1, 6, 1, C.INK);
+  rect(x, y - 2, 4, 1, C.ROOF);
+  rect(x + 1, y - 3, 2, 1, C.ROOF_D);
+  px(x + 1, y + 1, C.WOOD_D);
+  px(x, y + 1, C.INK);
+}
+
 function drawBuilding(cell, tier) {
   const { x, y } = cell;
   if (tier <= 0) return;
   if (tier === 1) {
     drawFlag(x, y);
-  } else if (tier === 2) {
+    return;
+  }
+  if (tier === 2) {
     drawTent(x, y);
-  } else if (tier === 3) {
-    drawHouse(x - 4, y - 2);
-    drawHouse(x + 2, y);
+    return;
+  }
+
+  const canHouse = (ax, ay, big) => {
+    const w = big ? 9 : 7;
+    for (let tx = 1; tx < w - 1; tx += 2) {
+      if (!isLand(ax + tx, ay + 4)) return false;
+    }
+    return isLand(ax + (w >> 1), ay + 1);
+  };
+  const canHut = (ax, ay) => {
+    for (let tx = 0; tx < 4; tx += 2) {
+      if (!isLand(ax + tx, ay + 3)) return false;
+    }
+    return isLand(ax + 1, ay + 1);
+  };
+  const canCastle = (ax, ay) => {
+    for (let tx = -4; tx <= 4; tx += 2) {
+      if (!isLand(ax + tx, ay)) return false;
+    }
+    return isLand(ax, ay - 4);
+  };
+
+  const putHouse = (ox, oy, big = false, style = null) => {
+    const w = big ? 9 : 7;
+    const ax = Math.round(x - w / 2 + ox);
+    const ay = Math.round(y - 4 + oy);
+    if (!canHouse(ax, ay, big)) return;
+    const st = style == null ? hash2(Math.round(x + ox), Math.round(y + oy), 431) % 3 : style;
+    drawHouse(ax, ay, big, st);
+    buildingRects.push({ x: ax - 1, y: ay - 4, w: w + 2, h: 9 });
+  };
+  const putHut = (ox, oy) => {
+    const ax = Math.round(x - 2 + ox);
+    const ay = Math.round(y - 3 + oy);
+    if (!canHut(ax, ay)) return;
+    drawHut(ax, ay);
+    buildingRects.push({ x: ax - 1, y: ay - 3, w: 6, h: 6 });
+  };
+  const putSprite = (dx, dy, draw, bx, by, w, h, baseRow) => {
+    const ax = Math.round(x + dx);
+    const ay = Math.round(y + dy);
+    for (let tx = 0; tx < w; tx += 2) {
+      if (!isLand(ax + bx + tx, ay + baseRow)) return;
+    }
+    if (!isLand(ax + bx + (w >> 1), ay + baseRow - 2)) return;
+    draw(ax, ay);
+    buildingRects.push({ x: ax + bx, y: ay + by, w, h });
+  };
+
+  if (tier >= 5) {
+    if (canCastle(x, y)) {
+      drawCastle(x, y);
+      buildingRects.push({ x: x - 7, y: y - 17, w: 14, h: 18 });
+    }
+    for (const [ox, oy] of [
+      [-14, 0], [14, 0], [-10, -7], [9, -7], [-10, 7], [9, 7], [-5, 10],
+    ]) {
+      putHouse(ox, oy);
+    }
+    for (const [ox, oy] of [[-4, -12], [4, -12], [16, -6]]) {
+      putHut(ox, oy);
+    }
+    putSprite(-11, -7, drawChapel, -1, -14, 9, 20, 5);
+    putSprite(9, -10, drawTower, -1, -5, 7, 16, 9);
+    putSprite(-7, 4, drawShop, -1, -2, 8, 8, 3);
+    putSprite(5, 5, drawStall, 0, -2, 7, 6, 3);
+    putSprite(12, 3, drawStall, 0, -2, 7, 6, 3);
+    putSprite(-15, -2, drawWindmill, -4, -6, 11, 14, 6);
   } else if (tier === 4) {
-    drawHouse(x - 5, y - 3, true);
-    drawHouse(x + 1, y - 1);
-    drawHouse(x + 1, y + 3);
-    drawWell(x - 2, y + 4);
+    putHouse(0, 0, true);
+    for (const [ox, oy] of [[-12, 0], [11, 0], [-7, -7], [6, -7]]) {
+      putHouse(ox, oy);
+    }
+    putHut(-3, 10);
+    if (isLand(x - 3, y + 7)) drawWell(x - 3, y + 7);
+    putSprite(-6, -8, drawTownhouse, -1, -4, 9, 12, 6);
+    putSprite(4, -3, drawShop, -1, -2, 8, 8, 3);
+    putSprite(6, 4, drawStall, 0, -2, 7, 6, 3);
   } else {
-    drawCastle(x, y);
+    putHouse(0, 0);
+    putHouse(-10, 0);
+    putHouse(10, 0);
+    putHut(-4, 9);
+    putSprite(-9, -6, drawBarn, -1, -4, 11, 10, 4);
   }
 }
 
@@ -1326,10 +1657,12 @@ function layoutLabels(seeds, tiers, chapters, all = false, reserve = null) {
       for (const p of placed) overlap += overlapArea(box, p);
       let seedHit = 0;
       for (const o of seeds) seedHit += overlapArea(box, rect(o.x - 7, o.y - 18, 14, 20));
+      let built = 0;
+      for (const b of buildingRects) built += overlapArea(box, b);
       const dist = Math.hypot(c.x + w / 2 - s.x, c.y + h / 2 - s.y);
 
       // 先保证字号框尽量落进自己的领地，其次避开建筑和已放地名
-      scored.push({ ...c, score: cov * 1200 - overlap * 6 - seedHit * 5 - dist });
+      scored.push({ ...c, score: cov * 1200 - overlap * 6 - seedHit * 5 - built * 4 - dist });
     }
     scored.sort((a, b) => b.score - a.score);
 
@@ -1382,6 +1715,7 @@ function runIsland(deck, seed0, islandH, allLabels = false) {
   for (let i = 0; i < seeds.length - 1; i += 1) {
     if (tiers[i] >= 2 && tiers[i + 1] >= 2) drawRoad(seeds[i], seeds[i + 1], seed);
   }
+  buildingRects.length = 0;
   seeds.forEach((s, i) => drawBuilding(s, tiers[i]));
   fogRegions(seeds, tiers, seed);
   growOwner();
@@ -1615,7 +1949,7 @@ function buildWorld(world, options = {}) {
   const WW = 356;
   const pad = 14;
   const sizes = world.decks.map((d) =>
-    Math.max(140, Math.min(190, 110 + d.chapters.length * 9)),
+    Math.max(140, Math.min(250, 110 + d.chapters.length * 9)),
   );
 
   const { slots, WH } = poissonIslands(
@@ -1964,6 +2298,7 @@ function main() {
   for (let i = 0; i < seeds.length - 1; i += 1) {
     if (tiers[i] >= 2 && tiers[i + 1] >= 2) drawRoad(seeds[i], seeds[i + 1], seed);
   }
+  buildingRects.length = 0;
   seeds.forEach((s, i) => drawBuilding(s, tiers[i]));
 
   fogRegions(seeds, tiers, seed);
@@ -2027,11 +2362,13 @@ export function generateContinent({
   route = null,
   options = {},
   allLabels = false,
+  mastery = null,
 } = {}) {
   useOptions(options);
   resetBoard();
 
-  const list = DATA.chapters.slice(0, Math.max(1, Math.min(DATA.chapters.length, chapters)));
+  const raw = DATA.chapters.slice(0, Math.max(1, Math.min(DATA.chapters.length, chapters)));
+  const list = mastery == null ? raw : raw.map((c) => ({ ...c, tier: mastery }));
   const n = list.length;
   H = Math.max(320, Math.min(400, 240 + n * 9));
   W = 176;
@@ -2054,6 +2391,7 @@ export function generateContinent({
   for (let i = 0; i < seeds.length - 1; i += 1) {
     if (tiers[i] >= 2 && tiers[i + 1] >= 2) drawRoad(seeds[i], seeds[i + 1], seed ?? 1);
   }
+  buildingRects.length = 0;
   seeds.forEach((s, i) => drawBuilding(s, tiers[i]));
   fogRegions(seeds, tiers, seed ?? 1);
   growOwner();

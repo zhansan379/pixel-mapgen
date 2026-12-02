@@ -65,6 +65,28 @@
         { "name": "视觉稿", "tier": 1 },
         { "name": "可用性测试", "tier": 0 }
       ]
+    },
+    {
+      "name": "高等数学",
+      "seed": 20261202,
+      "chapters": [
+        { "name": "极限", "tier": 5 },
+        { "name": "连续", "tier": 4 },
+        { "name": "导数", "tier": 4 },
+        { "name": "微分", "tier": 4 },
+        { "name": "中值定理", "tier": 4 },
+        { "name": "泰勒展开", "tier": 4 },
+        { "name": "不定积分", "tier": 4 },
+        { "name": "定积分", "tier": 5 },
+        { "name": "反常积分", "tier": 4 },
+        { "name": "多元函数", "tier": 4 },
+        { "name": "偏导数", "tier": 4 },
+        { "name": "重积分", "tier": 4 },
+        { "name": "曲线积分", "tier": 4 },
+        { "name": "级数", "tier": 5 },
+        { "name": "微分方程", "tier": 4 },
+        { "name": "复变函数", "tier": 5 }
+      ]
     }
   ]
 }
